@@ -43,14 +43,26 @@ trend = pn.widgets.FloatInput(name="Warming trend (°C/yr)", value=0.0, step=0.0
 step_size = pn.widgets.FloatInput(name="Step change (°C)", value=0.0, step=0.5)
 step_year = pn.widgets.FloatInput(name="Step time (yr)", value=0.0, step=1.0, start=0)
 
-bottom_bc = pn.widgets.RadioButtonGroup(name="Bottom BC", options=["Geothermal flux", "Fixed temperature"])
+# Toggle buttons: the selected option is solid dark blue with bold white text; others are outlined.
+TOGGLE_CSS = """
+:host .bk-btn-group .bk-btn {
+  background: #ffffff !important; color: #1f4e8c !important; border: 1.5px solid #1f4e8c !important;
+}
+:host .bk-btn-group .bk-btn.bk-active {
+  background: #163d70 !important; color: #ffffff !important; font-weight: 700 !important;
+  box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.45) !important;
+}
+"""
+toggle_style = dict(button_type="primary", button_style="outline", stylesheets=[TOGGLE_CSS])
+bottom_bc = pn.widgets.RadioButtonGroup(name="Bottom BC", options=["Geothermal flux", "Fixed temperature"],
+                                        **toggle_style)
 G_input = pn.widgets.FloatInput(name="Geothermal flux G (W/m²)", value=0.06, step=0.01, start=0)
 T_bottom = pn.widgets.FloatInput(name="Bottom temperature (°C)", value=-2.0, step=0.5)
 
 dz_input = pn.widgets.FloatInput(name="Δz (m)", value=0.5, step=0.1, start=0.01)
 dt_input = pn.widgets.FloatInput(name="Δt (days)", value=1.0, step=0.5, start=0.001)
 years_input = pn.widgets.FloatInput(name="Run length (yr)", value=30.0, step=5, start=0.01)
-scheme = pn.widgets.RadioButtonGroup(name="Scheme", options=["CN", "FTCS"], value="CN")
+scheme = pn.widgets.RadioButtonGroup(name="Scheme", options=["CN", "FTCS"], value="CN", **toggle_style)
 initial = pn.widgets.Select(name="Initial condition", value="steady",
                             options={"Steady state for mean air T and G": "steady",
                                      "Uniform at mean air T": "uniform",
@@ -62,6 +74,10 @@ stability = pn.pane.Markdown("", margin=(0, 10))
 run_btn = pn.widgets.Button(name="Run simulation", button_type="primary")
 status = pn.pane.Markdown("Press **Run simulation**.", margin=(0, 10))
 time_slider = pn.widgets.DiscreteSlider(name="Profile time (yr)", options=[0.0], value=0.0)
+player = pn.widgets.Player(name="Animate profile (▶ play, ⏸ pause)", start=0, end=1, value=0,
+                           interval=60, loop_policy="loop", show_value=False, show_loop_controls=False,
+                           visible_buttons=["slower", "play", "pause", "faster", "first", "last"],
+                           scale_buttons=1.3, disabled=True)
 
 # ----------------------------------------------------------------------------- helpers
 def current_layers():
@@ -153,6 +169,17 @@ def _shade_layers(ax, result):
                 ha="right", va="center", fontsize=8, color=GRAY)
 
 
+def profile_xlim(result):
+    """One fixed temperature axis for the whole run (all saved profiles and T_pmp)."""
+    T = result.T
+    sane = np.all(np.abs(T) < 1e3, axis=1)        # ignore frames after an FTCS blow-up
+    T = T[sane] if sane.any() else np.clip(T, -1e3, 1e3)
+    lo = min(T.min(), result.T_pmp.min())
+    hi = max(T.max(), result.T_pmp.max())
+    pad = 0.05 * (hi - lo) + 0.5
+    return lo - pad, hi + pad
+
+
 def plot_profile(result, i):
     fig = Figure(figsize=(6, 6))
     ax = fig.subplots()
@@ -164,7 +191,7 @@ def plot_profile(result, i):
         ax.plot(result.T[i][hot], result.z[hot], "o", color=ORANGE, ms=4, label="at/above T_pmp")
     ax.axhline(result.z_bed, color=GRAY, lw=1)
     ax.set(xlabel="temperature (°C)", ylabel="depth (m)", ylim=(result.z[-1], 0),
-           title="Temperature profile")
+           xlim=profile_xlim(result), title="Temperature profile")
     ax.legend(loc="lower left", fontsize=8)
     return fig
 
@@ -212,6 +239,23 @@ def show_profile(event=None):
 
 time_slider.param.watch(show_profile, "value")
 
+
+def player_to_slider(event):
+    """Animation: each player tick selects the next saved time on the slider."""
+    if time_slider.options:
+        time_slider.value = time_slider.options[min(event.new, len(time_slider.options) - 1)]
+
+
+def slider_to_player(event):
+    """Keep the player's position in step when the slider is dragged by hand."""
+    i = time_slider.options.index(event.new) if event.new in time_slider.options else 0
+    if player.value != i:
+        player.value = i
+
+
+player.param.watch(player_to_slider, "value")
+time_slider.param.watch(slider_to_player, "value")
+
 # ----------------------------------------------------------------------------- run
 def run(_):
     run_btn.loading = True
@@ -237,6 +281,10 @@ def run(_):
     times = [round(float(t) / YEAR, 3) for t in r.t]
     time_slider.options = times
     time_slider.value = times[-1]
+    player.end = len(times) - 1
+    player.step = max(1, len(times) // 150)        # ~150 frames per animation at most
+    player.value = len(times) - 1
+    player.disabled = False
     show_profile()
 
     m = r.meta
@@ -273,7 +321,7 @@ sidebar = [
 ]
 main = [
     status,
-    pn.Row(pn.Column(time_slider, profile_pane), heatmap_pane),
+    pn.Row(pn.Column(time_slider, player, profile_pane), heatmap_pane),
     pn.Row(trumpet_pane, bed_pane),
 ]
 pn.template.FastListTemplate(

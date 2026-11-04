@@ -97,7 +97,9 @@ panel serve app.py --show
    start with a cold bed and watch G warm it.
 4. **Numerics:** Δz, Δt, run length, and scheme (CN or FTCS). The FTCS stability limit updates live.
 5. Press **Run simulation**. The outputs are:
-   * the temperature profile at any saved time (slider), with layers shaded and $T_\text{pmp}$ overlaid;
+   * the temperature profile at any saved time (slider), with layers shaded and $T_\text{pmp}$ overlaid.
+     The temperature axis is fixed for the whole run. Press ▶ under "Animate profile" to play the profile
+     through time (⏸ pauses; − and + change the speed);
    * a depth–time temperature map;
    * the "trumpet curve": min/max temperature over the final year;
    * bed temperature against time, with the time it first reaches $T_\text{pmp}$ (if it does).
