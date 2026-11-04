@@ -1,0 +1,102 @@
+"""Quick automated checks of the simulation package. Run with:  pytest -q"""
+import numpy as np
+import pytest
+
+from glacier_thermal import (SECONDS_PER_DAY, SECONDS_PER_YEAR, SurfaceForcing, build_grid,
+                             explicit_dt_limit, make_layer, run_simulation, steady_state,
+                             thomas_solve)
+from glacier_thermal.analytical import periodic_halfspace, steady_layered, step_halfspace
+from glacier_thermal.solver import banded_solve
+
+DAY, YEAR = SECONDS_PER_DAY, SECONDS_PER_YEAR
+
+
+def test_thomas_matches_dense_solve():
+    rng = np.random.default_rng(0)
+    n = 30
+    a, c = rng.normal(size=n), rng.normal(size=n)
+    b = 4 + rng.random(n)                       # diagonally dominant
+    d = rng.normal(size=n)
+    A = np.diag(b) + np.diag(a[1:], -1) + np.diag(c[:-1], 1)
+    x_ref = np.linalg.solve(A, d)
+    assert np.allclose(thomas_solve(a, b, c, d), x_ref)
+    assert np.allclose(banded_solve(a, b, c, d), x_ref)
+
+
+def test_explicit_limit_homogeneous():
+    ice = make_layer("ice", 10.0)
+    g = build_grid([ice], 0.5)
+    assert np.isclose(explicit_dt_limit(g), g.dz**2 / (2 * ice.diffusivity))
+
+
+@pytest.mark.parametrize("dz", [2.0, 0.7, 0.25])
+def test_two_layer_steady_state_is_exact(dz):
+    layers = [make_layer("firn", 17.3), make_layer("ice", 82.7)]
+    g = build_grid(layers, dz)
+    T = steady_state(g, T_top=-10.0, G=0.06)
+    assert np.max(np.abs(T - steady_layered(g.z, layers, -10.0, 0.06))) < 1e-9
+
+
+def test_transient_relaxes_to_steady_state():
+    layers = [make_layer("snow", 2.0), make_layer("ice", 48.0)]
+    f = SurfaceForcing(T_mean=-15.0)
+    # Diffusive relaxation time ~ H^2/kappa: the slowest mode e-folds in ~50 yr here,
+    # so we run long enough (1000 yr) for the transient to vanish.
+    r = run_simulation(layers, f, G=0.08, dz=1.0, dt=0.5 * YEAR, t_end=1000 * YEAR,
+                       initial="uniform", linear_solver="banded")
+    assert np.max(np.abs(r.T[-1] - steady_layered(r.z, layers, -15.0, 0.08))) < 1e-6
+
+
+def test_periodic_cn_second_order_in_space():
+    ice = make_layer("ice", 40.0)
+    kap = ice.diffusivity
+    f = SurfaceForcing(T_mean=-10.0, amplitude=10.0)
+    ic = lambda z: periodic_halfspace(z, 0.0, -10.0, 10.0, kap, YEAR)
+    errs = []
+    for dz in (1.0, 0.5):
+        r = run_simulation([ice], f, G=0.0, dz=dz, dt=0.25 * DAY, t_end=YEAR,
+                           initial=ic, linear_solver="banded")
+        exact = periodic_halfspace(r.z, r.t[-1], -10.0, 10.0, kap, YEAR)
+        errs.append(np.max(np.abs(r.T[-1] - exact)))
+    assert 1.8 < np.log2(errs[0] / errs[1]) < 2.2
+
+
+def test_step_ftcs_accuracy():
+    ice = make_layer("ice", 60.0)
+    kap = ice.diffusivity
+    dz = 0.5
+    r = run_simulation([ice], SurfaceForcing(T_mean=0.0), G=0.0, dz=dz,
+                       dt=0.4 * dz**2 / kap, t_end=YEAR, scheme="FTCS",
+                       initial="uniform", T_init=-10.0)
+    exact = step_halfspace(r.z, r.t[-1], -10.0, 0.0, kap)
+    assert np.max(np.abs(r.T[-1] - exact)) < 0.01
+
+
+def test_ftcs_above_limit_blows_up_and_cn_does_not():
+    ice = make_layer("ice", 20.0)
+    dz = 0.5
+    dt = 0.6 * dz**2 / ice.diffusivity          # alpha = 0.6 > 1/2
+    f = SurfaceForcing(T_mean=-10.0, amplitude=10.0)
+    r_ftcs = run_simulation([ice], f, G=0.0, dz=dz, dt=dt, t_end=YEAR, scheme="FTCS",
+                            initial="uniform")
+    r_cn = run_simulation([ice], f, G=0.0, dz=dz, dt=dt, t_end=YEAR, scheme="CN",
+                          initial="uniform")
+    assert r_ftcs.meta["blew_up"] and not r_ftcs.meta["explicit_stable"]
+    assert not r_cn.meta["blew_up"] and np.all(np.abs(r_cn.T) < 25)
+
+
+def test_geothermal_flux_sets_basal_gradient():
+    ice = make_layer("ice", 200.0)
+    g = build_grid([ice], 1.0)
+    T = steady_state(g, -20.0, G=0.063)
+    grad = (T[-1] - T[-2]) / g.dz
+    assert np.isclose(grad, 0.063 / ice.k)
+
+
+def test_bed_reaches_pmp_flag():
+    # Thick ice, high geothermal flux, warm surface -> bed should be at/above T_pmp
+    layers = [make_layer("ice", 600.0)]
+    r = run_simulation(layers, SurfaceForcing(T_mean=-2.0), G=0.1, dz=5.0, dt=YEAR,
+                       t_end=5 * YEAR, initial="steady")
+    assert r.T_pmp_bed < 0 and np.isfinite(r.t_bed_reaches_pmp)
+    assert r.temperate_mask()[-1]

@@ -1,0 +1,245 @@
+"""Panel user interface for the glacier thermal model.
+
+Launch:  panel serve app.py --show
+
+UI code only: all physics and numerics live in the glacier_thermal package.
+"""
+import numpy as np
+import pandas as pd
+import panel as pn
+from matplotlib.figure import Figure
+
+from glacier_thermal import (DEFAULT_MATERIALS, SECONDS_PER_DAY, SECONDS_PER_YEAR, Layer,
+                             SurfaceForcing, build_grid, explicit_dt_limit, run_simulation)
+
+pn.extension("tabulator", sizing_mode="stretch_width")
+
+DAY, YEAR = SECONDS_PER_DAY, SECONDS_PER_YEAR
+BLUE, ORANGE, AQUA, GRAY = "#2a78d6", "#eb6834", "#1baf7a", "#52514e"
+LAYER_SHADES = {"snow": "#e8eef7", "firn": "#d5e2f2", "ice": "#bcd3ee",
+                "debris": "#d9cbb8", "rock": "#c9c4bd"}
+
+# ----------------------------------------------------------------------------- inputs
+def _row(material, thickness):
+    p = DEFAULT_MATERIALS[material]
+    return dict(name=material, kind=p["kind"], thickness_m=thickness,
+                rho_kg_m3=p["rho"], k_W_mK=p["k"], c_J_kgK=p["c"])
+
+layer_table = pn.widgets.Tabulator(
+    pd.DataFrame([_row("snow", 1.0), _row("firn", 14.0), _row("ice", 135.0)]),
+    show_index=False, selectable="checkbox", height=190, layout="fit_data_stretch",
+    editors={"kind": {"type": "list", "values": ["snow", "firn", "ice", "debris", "rock"]}},
+    titles={"thickness_m": "thickness (m)", "rho_kg_m3": "ρ (kg/m³)", "k_W_mK": "k (W/m/K)",
+            "c_J_kgK": "c (J/kg/K)"},
+)
+material_select = pn.widgets.Select(name="Add material", options=list(DEFAULT_MATERIALS), value="ice")
+add_btn = pn.widgets.Button(name="Add layer", button_type="default")
+remove_btn = pn.widgets.Button(name="Remove selected", button_type="default")
+
+T_mean = pn.widgets.FloatInput(name="Mean air temperature (°C)", value=-8.0, step=0.5)
+amplitude = pn.widgets.FloatInput(name="Seasonal amplitude (°C)", value=12.0, step=0.5, start=0)
+trend = pn.widgets.FloatInput(name="Warming trend (°C/yr)", value=0.0, step=0.01)
+step_size = pn.widgets.FloatInput(name="Step change (°C)", value=0.0, step=0.5)
+step_year = pn.widgets.FloatInput(name="Step time (yr)", value=0.0, step=1.0, start=0)
+
+bottom_bc = pn.widgets.RadioButtonGroup(name="Bottom BC", options=["Geothermal flux", "Fixed temperature"])
+G_input = pn.widgets.FloatInput(name="Geothermal flux G (W/m²)", value=0.06, step=0.01, start=0)
+T_bottom = pn.widgets.FloatInput(name="Bottom temperature (°C)", value=-2.0, step=0.5)
+
+dz_input = pn.widgets.FloatInput(name="Δz (m)", value=0.5, step=0.1, start=0.01)
+dt_input = pn.widgets.FloatInput(name="Δt (days)", value=1.0, step=0.5, start=0.001)
+years_input = pn.widgets.FloatInput(name="Run length (yr)", value=30.0, step=5, start=0.01)
+scheme = pn.widgets.RadioButtonGroup(name="Scheme", options=["CN", "FTCS"], value="CN")
+initial = pn.widgets.Select(name="Initial condition", value="steady",
+                            options={"Steady state for mean air T and G": "steady",
+                                     "Uniform at mean air T": "uniform"})
+stability = pn.pane.Markdown("", margin=(0, 10))
+run_btn = pn.widgets.Button(name="Run simulation", button_type="primary")
+status = pn.pane.Markdown("Press **Run simulation**.", margin=(0, 10))
+time_slider = pn.widgets.DiscreteSlider(name="Profile time (yr)", options=[0.0], value=0.0)
+
+# ----------------------------------------------------------------------------- helpers
+def current_layers():
+    df = layer_table.value
+    return [Layer(name=str(r.name), thickness=float(r.thickness_m), rho=float(r.rho_kg_m3),
+                  k=float(r.k_W_mK), c=float(r.c_J_kgK), kind=str(r.kind))
+            for r in df.itertuples()]
+
+
+def update_stability(*_):
+    try:
+        bottom = "flux" if bottom_bc.value == "Geothermal flux" else "temperature"
+        limit = explicit_dt_limit(build_grid(current_layers(), dz_input.value), bottom) / DAY
+    except Exception as err:  # invalid table entry
+        stability.object = f"⚠️ {err}"
+        return
+    msg = f"FTCS stability limit: Δt ≤ **{limit:.3g} days** (α = κΔt/Δz² ≤ ½)."
+    if scheme.value == "FTCS" and dt_input.value > limit:
+        msg += "  \n⚠️ **Δt exceeds the limit: FTCS will become unstable.**"
+    elif scheme.value == "CN":
+        msg += "  \nCN is unconditionally stable."
+    stability.object = msg
+
+
+def add_layer(_):
+    df = pd.concat([layer_table.value, pd.DataFrame([_row(material_select.value, 10.0)])],
+                   ignore_index=True)
+    layer_table.value = df
+
+
+def remove_layers(_):
+    if layer_table.selection and len(layer_table.value) > len(layer_table.selection):
+        layer_table.value = layer_table.value.drop(index=layer_table.selection).reset_index(drop=True)
+        layer_table.selection = []
+
+
+add_btn.on_click(add_layer)
+remove_btn.on_click(remove_layers)
+for w in (dz_input, dt_input, scheme, bottom_bc):
+    w.param.watch(update_stability, "value")
+layer_table.param.watch(update_stability, "value")
+update_stability()
+
+# ----------------------------------------------------------------------------- plots
+profile_pane = pn.pane.Matplotlib(height=480, tight=True, format="svg")
+heatmap_pane = pn.pane.Matplotlib(height=480, tight=True)
+trumpet_pane = pn.pane.Matplotlib(height=420, tight=True, format="svg")
+bed_pane = pn.pane.Matplotlib(height=420, tight=True, format="svg")
+state = {"result": None}
+
+
+def _shade_layers(ax, result):
+    g = result.grid
+    for L, top, bot in zip(g.layers, g.interfaces[:-1], g.interfaces[1:]):
+        ax.axhspan(top, bot, color=LAYER_SHADES[L.kind], alpha=0.6, lw=0)
+        ax.text(0.99, (top + bot) / 2, L.name, transform=ax.get_yaxis_transform(),
+                ha="right", va="center", fontsize=8, color=GRAY)
+
+
+def plot_profile(result, i):
+    fig = Figure(figsize=(6, 6))
+    ax = fig.subplots()
+    _shade_layers(ax, result)
+    ax.plot(result.T[i], result.z, color=BLUE, lw=2, label=f"T at t = {result.t[i]/YEAR:.2f} yr")
+    ax.plot(result.T_pmp, result.z, "--", color=ORANGE, lw=1.5, label="pressure-melting point")
+    hot = result.is_ice & (result.T[i] >= result.T_pmp)
+    if hot.any():
+        ax.plot(result.T[i][hot], result.z[hot], "o", color=ORANGE, ms=4, label="at/above T_pmp")
+    ax.axhline(result.z_bed, color=GRAY, lw=1)
+    ax.set(xlabel="temperature (°C)", ylabel="depth (m)", ylim=(result.z[-1], 0),
+           title="Temperature profile")
+    ax.legend(loc="lower left", fontsize=8)
+    return fig
+
+
+def plot_heatmap(result):
+    fig = Figure(figsize=(7, 6))
+    ax = fig.subplots()
+    m = ax.pcolormesh(result.t / YEAR, result.z, result.T.T, cmap="RdYlBu_r", shading="auto")
+    fig.colorbar(m, ax=ax, label="temperature (°C)")
+    ax.set(xlabel="time (yr)", ylabel="depth (m)", ylim=(result.z[-1], 0), title="Depth–time temperature")
+    return fig
+
+
+def plot_trumpet(result):
+    fig = Figure(figsize=(6, 5.5))
+    ax = fig.subplots()
+    _shade_layers(ax, result)
+    ax.fill_betweenx(result.z, result.envelope_min, result.envelope_max, color=BLUE, alpha=0.25, lw=0)
+    ax.plot(result.envelope_min, result.z, color=BLUE, lw=1.5, label="min over final year")
+    ax.plot(result.envelope_max, result.z, color=ORANGE, lw=1.5, label="max over final year")
+    ax.set(xlabel="temperature (°C)", ylabel="depth (m)", ylim=(result.z[-1], 0),
+           title="Annual envelope (trumpet curve)")
+    ax.legend(loc="lower left", fontsize=8)
+    return fig
+
+
+def plot_bed(result):
+    fig = Figure(figsize=(7, 5.5))
+    ax = fig.subplots()
+    ax.plot(result.t_all / YEAR, result.T_bed, color=BLUE, lw=1.5, label=f"T at bed ({result.z_bed:.1f} m)")
+    ax.axhline(result.T_pmp_bed, color=ORANGE, ls="--", lw=1.5, label="T_pmp at bed")
+    if np.isfinite(result.t_bed_reaches_pmp):
+        ax.axvline(result.t_bed_reaches_pmp / YEAR, color=GRAY, lw=1)
+    ax.set(xlabel="time (yr)", ylabel="temperature (°C)", title="Bed temperature")
+    ax.legend(fontsize=8)
+    return fig
+
+
+def show_profile(event=None):
+    r = state["result"]
+    if r is not None:
+        i = int(np.argmin(np.abs(r.t / YEAR - time_slider.value)))
+        profile_pane.object = plot_profile(r, i)
+
+
+time_slider.param.watch(show_profile, "value")
+
+# ----------------------------------------------------------------------------- run
+def run(_):
+    run_btn.loading = True
+    status.object = "Running…"
+    try:
+        forcing = SurfaceForcing(T_mean=T_mean.value, amplitude=amplitude.value, trend=trend.value,
+                                 step=step_size.value, step_time=step_year.value * YEAR)
+        flux = bottom_bc.value == "Geothermal flux"
+        r = run_simulation(current_layers(), forcing, G=G_input.value if flux else 0.0,
+                           dz=dz_input.value, dt=dt_input.value * DAY,
+                           t_end=years_input.value * YEAR, scheme=scheme.value,
+                           initial=initial.value, bottom="flux" if flux else "temperature",
+                           T_bottom=None if flux else T_bottom.value,
+                           linear_solver="banded", n_save=400)
+    except Exception as err:
+        status.object = f"⚠️ {err}"
+        run_btn.loading = False
+        return
+    state["result"] = r
+    heatmap_pane.object = plot_heatmap(r)
+    trumpet_pane.object = plot_trumpet(r)
+    bed_pane.object = plot_bed(r)
+    times = [round(float(t) / YEAR, 3) for t in r.t]
+    time_slider.options = times
+    time_slider.value = times[-1]
+    show_profile()
+
+    m = r.meta
+    lines = [f"**Done.** N = {m['N']} nodes, Δz = {m['dz']:.3g} m, Δt = {m['dt']/DAY:.3g} days, "
+             f"{m['n_steps']} steps, scheme {m['scheme']}."]
+    if m["blew_up"]:
+        lines.append(f"⚠️ **FTCS became unstable** at t = {r.t[-1]/YEAR:.2f} yr (|T| > 10⁶ °C).")
+    if m["blew_up"]:
+        pass   # results after the blow-up are meaningless
+    elif np.isfinite(r.t_bed_reaches_pmp):
+        when = ("from the start" if r.t_bed_reaches_pmp == 0
+                else f"at t = {r.t_bed_reaches_pmp/YEAR:.2f} yr")
+        lines.append(f"🔥 Bed reaches the pressure-melting point ({r.T_pmp_bed:.2f} °C) {when} "
+                     f"→ **temperate (wet) bed**.")
+        lines.append("Note: melting is *flagged only* (not modelled), so ice temperatures shown above "
+                     "T_pmp are not physical. In reality that excess heat would melt ice at the bed.")
+    else:
+        lines.append(f"❄️ Bed stays below T_pmp ({r.T_pmp_bed:.2f} °C): **frozen (cold) bed**. "
+                     f"Final bed T = {r.T_bed[-1]:.2f} °C.")
+    status.object = "  \n".join(lines)
+    run_btn.loading = False
+
+
+run_btn.on_click(run)
+
+# ----------------------------------------------------------------------------- layout
+sidebar = [
+    pn.pane.Markdown("### Layers (surface first)"), layer_table,
+    pn.Row(material_select, add_btn, remove_btn),
+    pn.pane.Markdown("### Surface forcing"), pn.Row(T_mean, amplitude), pn.Row(trend, step_size, step_year),
+    pn.pane.Markdown("### Bottom boundary"), bottom_bc, pn.Row(G_input, T_bottom),
+    pn.pane.Markdown("### Numerics"), pn.Row(dz_input, dt_input, years_input), scheme, initial, stability,
+    run_btn,
+]
+main = [
+    status,
+    pn.Row(pn.Column(time_slider, profile_pane), heatmap_pane),
+    pn.Row(trumpet_pane, bed_pane),
+]
+pn.template.FastListTemplate(
+    title="Glacier Thermal Model — 1D layered heat conduction",
+    sidebar=sidebar, main=main, sidebar_width=460,
+).servable()

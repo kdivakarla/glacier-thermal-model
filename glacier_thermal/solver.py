@@ -1,0 +1,285 @@
+"""Finite-difference solver for the 1D layered heat equation
+
+    rho(z) c(z) dT/dt = d/dz [ k(z) dT/dz ]          (z positive downward)
+
+Spatial discretization (conservative / finite-volume form, see grid.py):
+
+    (rho c)_i dT_i/dt = [ k_{i+1/2} (T_{i+1} - T_i) - k_{i-1/2} (T_i - T_{i-1}) ] / dz^2
+
+We write this for every node as  dT/dt = A T + s,  where A is TRIDIAGONAL
+(stored as three diagonals lo, di, up) and s holds the geothermal-flux source.
+
+Time discretization (theta-method, from GPGN 436 Module 05):
+
+    (T^{n+1} - T^n) / dt = theta (A T^{n+1} + s) + (1 - theta) (A T^n + s)
+
+    theta = 0    -> FTCS (explicit, forward Euler), O(dt),   stable only if dt <= dz^2 / (2 kappa)
+    theta = 1/2  -> Crank-Nicolson (implicit),       O(dt^2), unconditionally stable
+
+Rearranged, each step solves the tridiagonal system
+
+    (I - theta dt A) T^{n+1} = T^n + (1 - theta) dt A T^n + dt s
+
+with the Thomas algorithm (adapted from the course TDMAsolver).
+
+Boundary conditions:
+* Top, Dirichlet: T_0 = T_air(t). Row 0 of A is zero, so row 0 of the system
+  reads 1 * T_0^{n+1} = rhs_0, and we simply set rhs_0 = T_air(t^{n+1}).
+* Bottom, Neumann (geothermal flux G, heat flowing UP into the column):
+  energy balance on the half-cell [H - dz/2, H]:
+      (rho c)_{N-1} (dz/2) dT_{N-1}/dt = G - k_{N-3/2} (T_{N-1} - T_{N-2}) / dz
+  (heat in from below)   (heat out through the face above).
+  This is equivalent to a ghost node with k dT/dz = G and is second-order accurate.
+* Bottom, Dirichlet (optional): T_{N-1} = T_bottom, handled like the top.
+"""
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy.linalg import solve_banded
+
+from .forcing import SECONDS_PER_DAY, SECONDS_PER_YEAR
+from .grid import Grid, build_grid, pressure_melting_point
+
+# Only the two schemes taught in GPGN 436 are exposed.
+SCHEMES = {"FTCS": 0.0, "CN": 0.5}
+
+
+# --------------------------------------------------------------------------------------
+# Linear algebra
+# --------------------------------------------------------------------------------------
+def thomas_solve(a, b, c, d):
+    """Solve a tridiagonal system with the Thomas algorithm.
+
+    Row i reads:  a[i] x[i-1] + b[i] x[i] + c[i] x[i+1] = d[i]
+    (a[0] and c[-1] are unused). Adapted from the GPGN 436 course TDMAsolver
+    (J. Shragge, Module 05). Inputs are copied, not overwritten.
+    """
+    n = len(d)
+    # Python lists are much faster than NumPy for element-by-element loops.
+    b, d = list(map(float, b)), list(map(float, d))
+    a, c = list(map(float, a)), list(map(float, c))
+
+    # Forward sweep: eliminate the sub-diagonal a[i]
+    for i in range(1, n):
+        m = a[i] / b[i - 1]
+        b[i] -= m * c[i - 1]
+        d[i] -= m * d[i - 1]
+
+    # Back substitution
+    x = [0.0] * n
+    x[-1] = d[-1] / b[-1]
+    for i in range(n - 2, -1, -1):
+        x[i] = (d[i] - c[i] * x[i + 1]) / b[i]
+    return np.array(x)
+
+
+def banded_solve(a, b, c, d):
+    """Same system as thomas_solve, using SciPy's compiled banded solver (faster)."""
+    ab = np.vstack([np.r_[0.0, c[:-1]], b, np.r_[a[1:], 0.0]])
+    return solve_banded((1, 1), ab, d)
+
+
+LINEAR_SOLVERS = {"thomas": thomas_solve, "banded": banded_solve}
+
+
+# --------------------------------------------------------------------------------------
+# Spatial operator  dT/dt = A T + s
+# --------------------------------------------------------------------------------------
+def assemble_operator(grid: Grid, bottom="flux", G=0.0):
+    """Return the diagonals (lo, di, up) of A and the source vector s.
+
+    Row i of A T is  lo[i] T[i-1] + di[i] T[i] + up[i] T[i+1].
+    """
+    N, dz, kf, rhoc = grid.N, grid.dz, grid.k_face, grid.rhoc
+    lo, di, up, s = (np.zeros(N) for _ in range(4))
+
+    # Interior nodes i = 1..N-2:
+    # dT_i/dt = [k_{i-1/2} T_{i-1} - (k_{i-1/2} + k_{i+1/2}) T_i + k_{i+1/2} T_{i+1}] / ((rho c)_i dz^2)
+    i = np.arange(1, N - 1)
+    k_minus, k_plus = kf[i - 1], kf[i]          # k_{i-1/2}, k_{i+1/2}
+    w = 1.0 / (rhoc[i] * dz**2)
+    lo[i] = w * k_minus
+    di[i] = -w * (k_minus + k_plus)
+    up[i] = w * k_plus
+
+    # Row 0 stays all zeros: the top node is Dirichlet (set in the time step).
+
+    if bottom == "flux":
+        # Half-cell balance: (rho c) (dz/2) dT/dt = G - k_{N-3/2} (T_{N-1} - T_{N-2}) / dz
+        # => dT_{N-1}/dt = 2 k (T_{N-2} - T_{N-1}) / ((rho c) dz^2) + 2 G / ((rho c) dz)
+        w = 2.0 / (rhoc[-1] * dz**2)
+        lo[-1] = w * kf[-1]
+        di[-1] = -w * kf[-1]
+        s[-1] = 2.0 * G / (rhoc[-1] * dz)
+    elif bottom != "temperature":   # "temperature": row N-1 stays zero (Dirichlet)
+        raise ValueError("bottom must be 'flux' or 'temperature'")
+    return lo, di, up, s
+
+
+def apply_operator(lo, di, up, T):
+    """Matrix-vector product A T for the tridiagonal A."""
+    AT = di * T
+    AT[1:] += lo[1:] * T[:-1]
+    AT[:-1] += up[:-1] * T[1:]
+    return AT
+
+
+def explicit_dt_limit(grid: Grid, bottom="flux"):
+    """Largest stable FTCS time step [s].
+
+    FTCS stays stable (and non-oscillatory) when 1 + dt * di_i >= 0 for every row,
+    i.e. dt <= 1 / max|di_i|. For a homogeneous medium this is dt <= dz^2 / (2 kappa),
+    the von Neumann limit alpha = kappa dt / dz^2 <= 1/2 from class.
+    """
+    _, di, _, _ = assemble_operator(grid, bottom)
+    return 1.0 / np.max(-di)
+
+
+# --------------------------------------------------------------------------------------
+# Time stepping
+# --------------------------------------------------------------------------------------
+def theta_step(T, lo, di, up, s, dt, theta, T_top, T_bottom=None, solve=thomas_solve):
+    """Advance one time step with the theta-method; returns T^{n+1}.
+
+    (I - theta dt A) T^{n+1} = T^n + (1 - theta) dt A T^n + dt s
+    """
+    # Right-hand side: everything known at time level n
+    rhs = T + (1.0 - theta) * dt * apply_operator(lo, di, up, T) + dt * s
+
+    # Dirichlet rows (A row is zero there, so the row reads T^{n+1} = rhs)
+    rhs[0] = T_top
+    if T_bottom is not None:
+        rhs[-1] = T_bottom
+
+    if theta == 0.0:
+        return rhs      # FTCS: the left-hand matrix is the identity -> explicit update
+
+    # Left-hand tridiagonal matrix (I - theta dt A)
+    a = -theta * dt * lo
+    b = 1.0 - theta * dt * di
+    c = -theta * dt * up
+    return solve(a, b, c, rhs)
+
+
+def steady_state(grid: Grid, T_top, bottom="flux", G=0.0, T_bottom=None):
+    """Solve the steady problem 0 = A T + s with T_0 = T_top (and optionally T_{N-1} = T_bottom)."""
+    lo, di, up, s = assemble_operator(grid, bottom, G)
+    a, b, c, d = lo.copy(), di.copy(), up.copy(), -s
+    b[0], d[0] = 1.0, T_top                     # Dirichlet top
+    if bottom == "temperature":
+        b[-1], d[-1] = 1.0, T_bottom            # Dirichlet bottom
+    return thomas_solve(a, b, c, d)
+
+
+# --------------------------------------------------------------------------------------
+# Driver
+# --------------------------------------------------------------------------------------
+@dataclass
+class SimulationResult:
+    """Plain container for simulation output (SI units: m, s, deg C)."""
+    z: np.ndarray            # (N,) depths
+    t: np.ndarray            # (M,) saved times
+    T: np.ndarray            # (M, N) saved temperature profiles, T[time, depth]
+    grid: Grid
+    t_all: np.ndarray        # (n_steps+1,) every time step
+    T_bed: np.ndarray        # (n_steps+1,) temperature at the bed, every step
+    z_bed: float
+    T_pmp: np.ndarray        # (N,) pressure-melting point at each node
+    T_pmp_bed: float
+    t_bed_reaches_pmp: float  # first time T_bed >= T_pmp_bed [s], NaN if never
+    envelope_min: np.ndarray  # (N,) min T over the final envelope window ("trumpet")
+    envelope_max: np.ndarray  # (N,) max T over the final envelope window
+    is_ice: np.ndarray       # (N,) True where the node lies in an ice layer
+    meta: dict = field(default_factory=dict)
+
+    def temperate_mask(self, i=-1):
+        """Ice nodes at or above the pressure-melting point in saved profile i."""
+        return self.is_ice & (self.T[i] >= self.T_pmp)
+
+
+def _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom):
+    z = grid.z
+    if callable(initial):
+        return np.asarray(initial(z), dtype=float)
+    if not isinstance(initial, str):
+        return np.asarray(initial, dtype=float).copy()
+    if initial == "steady":
+        return steady_state(grid, forcing.T_mean, bottom, G, T_bottom)
+    if initial == "uniform":
+        T0 = forcing.T_mean if T_init is None else T_init
+        return np.full(z.size, float(T0))
+    if initial == "linear":   # from T_air(0) at the surface to T_init at the bottom
+        return forcing(0.0) + (T_init - forcing(0.0)) * z / z[-1]
+    raise ValueError("initial must be 'steady', 'uniform', 'linear', an array, or a callable")
+
+
+def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SECONDS_PER_YEAR,
+                   scheme="CN", initial="steady", T_init=None, bottom="flux", T_bottom=None,
+                   n_save=500, envelope_window=SECONDS_PER_YEAR, linear_solver="thomas",
+                   k_face_method="harmonic", blowup_limit=1e6):
+    """Run the transient layered heat-conduction model.
+
+    layers   list of Layer, surface first
+    forcing  callable T_air(t) [deg C], e.g. SurfaceForcing
+    G        geothermal heat flux [W m^-2] (used when bottom="flux")
+    dz, dt   grid spacing [m] and time step [s];  t_end  run length [s]
+    scheme   "FTCS" or "CN"
+    initial  "steady" | "uniform" | "linear" | array | callable(z)
+    """
+    theta = SCHEMES[scheme]
+    solve = LINEAR_SOLVERS[linear_solver]
+    grid = build_grid(layers, dz, k_face_method)
+    z = grid.z
+    lo, di, up, s = assemble_operator(grid, bottom, G)
+    dt_limit = explicit_dt_limit(grid, bottom)
+
+    T = _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom)
+    T[0] = forcing(0.0)
+
+    # Use a whole number of steps that lands exactly on t_end; dt is only ever
+    # reduced (never increased), so a stable FTCS choice stays stable.
+    n_steps = max(1, int(np.ceil(t_end / dt - 1e-9)))
+    dt = t_end / n_steps
+    save_every = max(1, n_steps // n_save)
+    t_all = np.arange(n_steps + 1) * dt
+    T_bed = np.full(n_steps + 1, np.nan)
+    T_bed[0] = np.interp(grid.z_bed, z, T)
+    saved_t, saved_T = [0.0], [T.copy()]
+    env_start = t_all[-1] - envelope_window
+    env_min = T.copy() if env_start <= 0 else np.full(z.size, np.inf)
+    env_max = T.copy() if env_start <= 0 else np.full(z.size, -np.inf)
+    blew_up = False
+
+    for n in range(1, n_steps + 1):
+        t = t_all[n]
+        T = theta_step(T, lo, di, up, s, dt, theta, forcing(t), T_bottom, solve)
+        T_bed[n] = np.interp(grid.z_bed, z, T)
+        if t >= env_start:
+            np.minimum(env_min, T, out=env_min)
+            np.maximum(env_max, T, out=env_max)
+        if n % save_every == 0 or n == n_steps:
+            saved_t.append(t)
+            saved_T.append(T.copy())
+        if not np.all(np.abs(T) < blowup_limit):   # unstable FTCS: stop before overflow
+            blew_up = True
+            saved_t.append(t)
+            saved_T.append(T.copy())
+            break
+
+    T_pmp = pressure_melting_point(layers, z)
+    T_pmp_bed = float(pressure_melting_point(layers, grid.z_bed)[0])
+    reached = np.nonzero(T_bed >= T_pmp_bed)[0]
+    layer_idx = np.clip(np.searchsorted(grid.interfaces, z, side="right") - 1, 0, len(layers) - 1)
+    is_ice = np.array([layers[j].kind == "ice" for j in layer_idx])
+
+    return SimulationResult(
+        z=z, t=np.array(saved_t), T=np.array(saved_T), grid=grid,
+        t_all=t_all, T_bed=T_bed, z_bed=grid.z_bed,
+        T_pmp=T_pmp, T_pmp_bed=T_pmp_bed,
+        t_bed_reaches_pmp=float(t_all[reached[0]]) if reached.size else float("nan"),
+        envelope_min=env_min, envelope_max=env_max, is_ice=is_ice,
+        meta=dict(scheme=scheme, theta=theta, dt=dt, dz=grid.dz, N=grid.N, G=G,
+                  bottom=bottom, dt_limit_explicit=dt_limit,
+                  explicit_stable=(theta > 0) or dt <= dt_limit * (1 + 1e-12),
+                  blew_up=blew_up, n_steps=n_steps, years=t_end / SECONDS_PER_YEAR),
+    )

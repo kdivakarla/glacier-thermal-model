@@ -1,0 +1,35 @@
+# AI-use statement
+
+**Tool:** Claude Code (Anthropic, model Claude Opus 5.5), a command-line AI coding agent.
+
+## How it was used
+
+* **Planning:** I wrote the project brief ([CLAUDE.md](CLAUDE.md)): the problem, PDE, boundary conditions,
+  required verification tests, and code organization. Claude Code checked the brief against the assignment
+  PDF and against the course Module 05 notebook. It confirmed that FTCS, Crank–Nicolson and the Thomas
+  algorithm were covered, and asked me to make the design decisions: which schemes to expose (CN + FTCS),
+  flag-only melting for the MVP, and bedrock as an optional layer.
+* **Code generation:** Claude Code wrote the first versions of the `glacier_thermal` package (materials,
+  grid, forcing, solver, analytical solutions), `app.py`, the pytest suite, the example script, and the
+  verification notebook. The solver is commented with the discrete equations it implements.
+* **Debugging:** during verification the agent found and fixed a problem in the time loop: the step count
+  was rounded, so runs could end slightly before `t_end`. The solver now adjusts Δt so the run ends exactly
+  at `t_end`. It also redesigned the Crank–Nicolson Δt study for the step-change test so that the time
+  error is separated from the space error.
+* **Documentation:** first drafts of the README, the notebook text, and this file.
+
+## My responsibility
+
+I reviewed the generated simulation code, checked the physics and the discretization against the course
+material, and ran the verification. I can explain the solver, boundary conditions, and results without AI
+assistance, as the course requires. *(Update this section as you review each module.)*
+
+## External code and references
+
+* `thomas_solve` in `glacier_thermal/solver.py` is adapted from the course `TDMAsolver`
+  (J. Shragge, GPGN 436 Module 05, Colorado School of Mines).
+* The θ-method, FTCS, Crank–Nicolson, and von Neumann stability follow the GPGN 436/536 Module 05 notes.
+* Analytical solutions: Carslaw & Jaeger (1959), *Conduction of Heat in Solids*; Turcotte & Schubert (2014),
+  *Geodynamics*.
+* Glacier thermal properties and the pressure-melting point: Cuffey & Paterson (2010), *The Physics of Glaciers*, 4th ed.
+* Libraries: NumPy, SciPy (`solve_banded`, `erfc`), Matplotlib, Panel, pandas.
