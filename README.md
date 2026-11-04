@@ -26,7 +26,11 @@ $$\rho(z)\,c(z)\,\frac{\partial T}{\partial t} = \frac{\partial}{\partial z}\lef
   a seasonal cycle, a warming trend r (°C/yr), and an optional step change.
 * **Bottom (z = H), Neumann:** geothermal flux, $k\,\partial T/\partial z = G$ (W m⁻²). A fixed-temperature
   (Dirichlet) bottom is also available.
-* **Initial condition:** the steady-state profile for $T_\text{mean}$ and G (spin-up), or a uniform temperature.
+* **Initial condition:** the steady-state profile for $T_\text{mean}$ and G (spin-up), a uniform temperature,
+  or a linear profile from the surface to a chosen bottom temperature. In steady state the bed temperature
+  is fixed by the inputs, $T_\text{bed} = T_\text{mean} + G\sum_j h_j/k_j$, so the linear option is how you start
+  with a cold bed and keep the geothermal flux. The flux then warms the bed toward that steady value
+  over a time of about $H^2/\kappa$.
 * **Pressure-melting point:** $T_\text{pmp}(z) = -\beta P(z)$, with overburden pressure $P = g\int_0^z\rho\,dz'$ and
   β = 7.42×10⁻⁸ K Pa⁻¹. **The current version flags melting only:** it reports where and when ice
   reaches $T_\text{pmp}$, but it does not cap temperature or model melting.
@@ -87,7 +91,10 @@ panel serve app.py --show
    material list, or tick rows and remove them. A `rock` layer marks the glacier bed (its top surface);
    without one, the bed is the bottom of the domain.
 2. **Surface forcing:** mean air temperature, seasonal amplitude, warming trend, and an optional step change.
-3. **Bottom boundary:** geothermal flux G (typically 0.04–0.10 W m⁻²) or a fixed temperature.
+3. **Bottom boundary:** geothermal flux G (typically 0.04–0.10 W m⁻²) or a fixed temperature. With a flux
+   bottom, the app shows the steady-state bed temperature for the current settings and whether it is above
+   the pressure-melting point. Choose the "Linear: surface → chosen bottom temperature" initial condition to
+   start with a cold bed and watch G warm it.
 4. **Numerics:** Δz, Δt, run length, and scheme (CN or FTCS). The FTCS stability limit updates live.
 5. Press **Run simulation**. The outputs are:
    * the temperature profile at any saved time (slider), with layers shaded and $T_\text{pmp}$ overlaid;

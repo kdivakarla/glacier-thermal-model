@@ -10,7 +10,8 @@ import panel as pn
 from matplotlib.figure import Figure
 
 from glacier_thermal import (DEFAULT_MATERIALS, SECONDS_PER_DAY, SECONDS_PER_YEAR, Layer,
-                             SurfaceForcing, build_grid, explicit_dt_limit, run_simulation)
+                             SurfaceForcing, build_grid, explicit_dt_limit, pressure_melting_point,
+                             run_simulation, steady_state)
 
 pn.extension("tabulator", sizing_mode="stretch_width")
 
@@ -52,7 +53,11 @@ years_input = pn.widgets.FloatInput(name="Run length (yr)", value=30.0, step=5, 
 scheme = pn.widgets.RadioButtonGroup(name="Scheme", options=["CN", "FTCS"], value="CN")
 initial = pn.widgets.Select(name="Initial condition", value="steady",
                             options={"Steady state for mean air T and G": "steady",
-                                     "Uniform at mean air T": "uniform"})
+                                     "Uniform at mean air T": "uniform",
+                                     "Linear: surface → chosen bottom temperature": "linear"})
+T_init_bottom = pn.widgets.FloatInput(name="Initial bottom temperature (°C)", value=-5.0, step=0.5,
+                                      visible=False)
+steady_info = pn.pane.Markdown("", margin=(0, 10))
 stability = pn.pane.Markdown("", margin=(0, 10))
 run_btn = pn.widgets.Button(name="Run simulation", button_type="primary")
 status = pn.pane.Markdown("Press **Run simulation**.", margin=(0, 10))
@@ -93,12 +98,44 @@ def remove_layers(_):
         layer_table.selection = []
 
 
+def update_steady_info(*_):
+    """Show where the column is heading: the steady-state bed temperature for these inputs."""
+    if bottom_bc.value != "Geothermal flux":
+        steady_info.object = ""
+        return
+    try:
+        layers = current_layers()
+        grid = build_grid(layers, dz_input.value)
+        T_ss = steady_state(grid, T_mean.value, "flux", G_input.value)
+    except Exception:
+        steady_info.object = ""
+        return
+    T_bed = float(np.interp(grid.z_bed, grid.z, T_ss))
+    T_pmp = float(pressure_melting_point(layers, grid.z_bed)[0])
+    verdict = "above T_pmp → bed would melt" if T_bed >= T_pmp else "below T_pmp → frozen bed"
+    steady_info.object = (f"Steady-state bed temperature for these settings: **{T_bed:.2f} °C** "
+                          f"(T_pmp = {T_pmp:.2f} °C, {verdict}).")
+
+
+def update_visibility(*_):
+    flux = bottom_bc.value == "Geothermal flux"
+    G_input.visible = flux
+    T_bottom.visible = not flux
+    T_init_bottom.visible = initial.value == "linear"
+
+
 add_btn.on_click(add_layer)
 remove_btn.on_click(remove_layers)
 for w in (dz_input, dt_input, scheme, bottom_bc):
     w.param.watch(update_stability, "value")
 layer_table.param.watch(update_stability, "value")
+for w in (layer_table, dz_input, bottom_bc, G_input, T_mean):
+    w.param.watch(update_steady_info, "value")
+for w in (bottom_bc, initial):
+    w.param.watch(update_visibility, "value")
 update_stability()
+update_steady_info()
+update_visibility()
 
 # ----------------------------------------------------------------------------- plots
 profile_pane = pn.pane.Matplotlib(height=480, tight=True, format="svg")
@@ -186,7 +223,7 @@ def run(_):
         r = run_simulation(current_layers(), forcing, G=G_input.value if flux else 0.0,
                            dz=dz_input.value, dt=dt_input.value * DAY,
                            t_end=years_input.value * YEAR, scheme=scheme.value,
-                           initial=initial.value, bottom="flux" if flux else "temperature",
+                           initial=initial.value, T_init=T_init_bottom.value, bottom="flux" if flux else "temperature",
                            T_bottom=None if flux else T_bottom.value,
                            linear_solver="banded", n_save=400)
     except Exception as err:
@@ -230,8 +267,8 @@ sidebar = [
     pn.pane.Markdown("### Layers (surface first)"), layer_table,
     pn.Row(material_select, add_btn, remove_btn),
     pn.pane.Markdown("### Surface forcing"), pn.Row(T_mean, amplitude), pn.Row(trend, step_size, step_year),
-    pn.pane.Markdown("### Bottom boundary"), bottom_bc, pn.Row(G_input, T_bottom),
-    pn.pane.Markdown("### Numerics"), pn.Row(dz_input, dt_input, years_input), scheme, initial, stability,
+    pn.pane.Markdown("### Bottom boundary"), bottom_bc, pn.Row(G_input, T_bottom), steady_info,
+    pn.pane.Markdown("### Numerics"), pn.Row(dz_input, dt_input, years_input), scheme, initial, T_init_bottom, stability,
     run_btn,
 ]
 main = [
