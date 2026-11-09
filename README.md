@@ -36,7 +36,8 @@ $$\rho(z)\,c(z)\,\frac{\partial T}{\partial t} = \frac{\partial}{\partial z}\lef
 * **Melting cap** (`melt_cap=True`; on by default in the app): ice cannot warm above $T_\text{pmp}$.
   Nodes that would exceed it are held at $T_\text{pmp}$, and the heat they would have gained melts ice instead,
   reported as metres of water equivalent (w.e.): $\text{melt} = (\rho c)\,w\,\Delta T_\text{excess}/(\rho_w L)$,
-  with cell width w and latent heat L = 3.34×10⁵ J kg⁻¹. A warm-based glacier's bed then stays at
+  with cell width w and latent heat L = 3.34×10⁵ J kg⁻¹. The surface value is capped at 0 °C too: when the air is
+  warmer, the surface sits at 0 °C. A warm-based glacier's bed then stays at
   $T_\text{pmp}$, and the steady basal melt rate is $(G - k\,\partial T/\partial z)/(\rho_w L)$.
 
 ## Numerical method (`glacier_thermal/solver.py`)
@@ -114,7 +115,7 @@ panel serve app.py --show
    * the "trumpet curve": min/max temperature over the final year;
    * bed temperature against time, with the time it first reaches $T_\text{pmp}$ (if it does), and
      cumulative basal melt below it when the bed melts. The status line gives total basal melt, the
-     melt rate over the final year, and any melt elsewhere in the column.
+     melt rate over the final year, and any melt inside the column.
 
 ## Working example (headless, no UI)
 
@@ -170,8 +171,8 @@ tests/                pytest checks
 
 1D vertical conduction only: no ice flow (advection), no strain heating, and properties do not depend
 on temperature. The melting cap counts meltwater but does not drain, store or refreeze it, and the ice
-column does not thin as it melts. Surface melt is driven by conduction from the air temperature only (no
-surface energy balance), so it underestimates real summer melt. See the discussion at the end of the
+column does not thin as it melts. Surface melt is not modelled (it needs a surface energy balance);
+with the cap on, the surface simply stays at 0 °C while the air is warmer. See the discussion at the end of the
 verification notebook.
 
 ## References

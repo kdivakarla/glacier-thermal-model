@@ -285,7 +285,7 @@ def _melt_summary(r):
             f"w.e.** in total, **{rate:.2f} mm w.e./yr** over the final year.")
     other = (r.melt_total[-1] - r.melt_basal[-1]) * 1000
     if other > 0.05:
-        text += f" Melt elsewhere in the column (e.g. summer surface melt): {other:.1f} mm w.e."
+        text += f" Melt elsewhere in the column: {other:.1f} mm w.e."
     return text
 
 
@@ -339,7 +339,7 @@ def run(_):
                          "physical. Turn the cap on to hold the bed at T_pmp and compute melt.")
     else:
         if m["melt_cap"] and r.melt_total[-1] > 5e-5:
-            lines.append(f"💧 Melt in the column (e.g. summer surface melt): "
+            lines.append(f"💧 Melt inside the column (above the bed): "
                          f"{r.melt_total[-1]*1000:.1f} mm w.e.")
         lines.append(f"❄️ Bed stays below T_pmp ({r.T_pmp_bed:.2f} °C): **frozen (cold) bed**. "
                      f"Final bed T = {r.T_bed[-1]:.2f} °C.")

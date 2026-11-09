@@ -40,6 +40,8 @@ Melting cap (optional, melt_cap=True), see theta_step_capped:
   which is the heat that went into melting instead of warming:
       melt_i = (rho c)_i w_i r_i / (rho_water L)     [m water equivalent],  w_i = cell width.
   For FTCS this reduces to "reset T_i to T_pmp and melt the excess".
+  The surface boundary value is also capped at T_pmp(0) = 0 deg C: a melting surface
+  cannot be warmer than 0 deg C (surface melt itself needs a surface energy balance).
 """
 from dataclasses import dataclass, field
 
@@ -303,6 +305,12 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
     i_bed = int(np.nonzero(z <= grid.z_bed + 1e-9)[0][-1])   # deepest node at/above the bed
     if melt_cap:   # an initial state above T_pmp starts at T_pmp (no melt counted)
         T[cap] = np.minimum(T[cap], T_pmp[cap])
+        T[0] = min(T[0], T_pmp[0])
+
+    def surface_T(t):
+        """Top boundary value. With the cap, a melting surface stays at 0 deg C even when
+        the air is warmer (surface melt itself needs a surface energy balance, not modelled)."""
+        return min(forcing(t), T_pmp[0]) if melt_cap else forcing(t)
     melt_profile = np.zeros(z.size)
 
     # Use a whole number of steps that lands exactly on t_end; dt is only ever
@@ -324,7 +332,7 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
     for n in range(1, n_steps + 1):
         t = t_all[n]
         if melt_cap:
-            T, excess = theta_step_capped(T, lo, di, up, s, dt, theta, forcing(t), T_bottom,
+            T, excess = theta_step_capped(T, lo, di, up, s, dt, theta, surface_T(t), T_bottom,
                                           solve, cap, T_pmp, fixed)
             melt_profile += excess * melt_per_K
         else:
