@@ -69,6 +69,7 @@ initial = pn.widgets.Select(name="Initial condition", value="steady",
                                      "Linear: surface → chosen bottom temperature": "linear"})
 T_init_bottom = pn.widgets.FloatInput(name="Initial bottom temperature (°C)", value=-5.0, step=0.5,
                                       visible=False)
+melt_cap = pn.widgets.Checkbox(name="Melting cap: ice stays ≤ T_pmp, extra heat melts ice", value=True)
 steady_info = pn.pane.Markdown("", margin=(0, 10))
 stability = pn.pane.Markdown("", margin=(0, 10))
 run_btn = pn.widgets.Button(name="Run simulation", button_type="primary")
@@ -186,9 +187,10 @@ def plot_profile(result, i):
     _shade_layers(ax, result)
     ax.plot(result.T[i], result.z, color=BLUE, lw=2, label=f"T at t = {result.t[i]/YEAR:.2f} yr")
     ax.plot(result.T_pmp, result.z, "--", color=ORANGE, lw=1.5, label="pressure-melting point")
-    hot = result.is_ice & (result.T[i] >= result.T_pmp)
+    hot = result.is_ice & (result.T[i] >= result.T_pmp - 1e-9)
     if hot.any():
-        ax.plot(result.T[i][hot], result.z[hot], "o", color=ORANGE, ms=4, label="at/above T_pmp")
+        label = "at T_pmp (melting)" if result.meta.get("melt_cap") else "at/above T_pmp"
+        ax.plot(result.T[i][hot], result.z[hot], "o", color=ORANGE, ms=4, label=label)
     ax.axhline(result.z_bed, color=GRAY, lw=1)
     ax.set(xlabel="temperature (°C)", ylabel="depth (m)", ylim=(result.z[-1], 0),
            xlim=profile_xlim(result), title="Temperature profile")
@@ -220,13 +222,30 @@ def plot_trumpet(result):
 
 def plot_bed(result):
     fig = Figure(figsize=(7, 5.5))
-    ax = fig.subplots()
+    show_melt = bool(result.meta.get("melt_cap")) and result.melt_basal[-1] > 0
+    if show_melt:   # two panels sharing the time axis (never two y-scales on one plot)
+        ax, ax_melt = fig.subplots(2, 1, sharex=True, gridspec_kw=dict(height_ratios=[3, 2]))
+    else:
+        ax = fig.subplots()
     ax.plot(result.t_all / YEAR, result.T_bed, color=BLUE, lw=1.5, label=f"T at bed ({result.z_bed:.1f} m)")
     ax.axhline(result.T_pmp_bed, color=ORANGE, ls="--", lw=1.5, label="T_pmp at bed")
     if np.isfinite(result.t_bed_reaches_pmp):
         ax.axvline(result.t_bed_reaches_pmp / YEAR, color=GRAY, lw=1)
-    ax.set(xlabel="time (yr)", ylabel="temperature (°C)", title="Bed temperature")
+    ax.set(ylabel="temperature (°C)", title="Bed temperature" + (" and basal melt" if show_melt else ""))
+    finite = result.T_bed[np.isfinite(result.T_bed) & (np.abs(result.T_bed) < 1e3)]
+    if finite.size:   # at least a 2 °C window, so a bed held at T_pmp reads as flat
+        lo, hi = min(finite.min(), result.T_pmp_bed), max(finite.max(), result.T_pmp_bed)
+        if hi - lo < 2.0:
+            mid = 0.5 * (lo + hi)
+            ax.set_ylim(mid - 1.0, mid + 1.0)
     ax.legend(fontsize=8)
+    if show_melt:
+        ax_melt.plot(result.t_all / YEAR, result.melt_basal * 1000, color=ORANGE, lw=1.5)
+        ax_melt.set(xlabel="time (yr)", ylabel="cumulative basal\nmelt (mm w.e.)")
+        ax_melt.set_ylim(bottom=0)
+    else:
+        ax.set_xlabel("time (yr)")
+    fig.tight_layout()
     return fig
 
 
@@ -256,6 +275,20 @@ def slider_to_player(event):
 player.param.watch(player_to_slider, "value")
 time_slider.param.watch(slider_to_player, "value")
 
+def _melt_summary(r):
+    """Melt totals for the status line (mm of water equivalent)."""
+    last = r.t_all >= r.t_all[-1] - YEAR
+    j = int(np.argmax(last))
+    span = (r.t_all[-1] - r.t_all[j]) / YEAR
+    rate = (r.melt_basal[-1] - r.melt_basal[j]) * 1000 / span if span > 0 else 0.0
+    text = (f"💧 Melting cap on: the bed is held at T_pmp. Basal melt: **{r.melt_basal[-1]*1000:.1f} mm "
+            f"w.e.** in total, **{rate:.2f} mm w.e./yr** over the final year.")
+    other = (r.melt_total[-1] - r.melt_basal[-1]) * 1000
+    if other > 0.05:
+        text += f" Melt elsewhere in the column (e.g. summer surface melt): {other:.1f} mm w.e."
+    return text
+
+
 # ----------------------------------------------------------------------------- run
 def run(_):
     run_btn.loading = True
@@ -269,7 +302,7 @@ def run(_):
                            t_end=years_input.value * YEAR, scheme=scheme.value,
                            initial=initial.value, T_init=T_init_bottom.value, bottom="flux" if flux else "temperature",
                            T_bottom=None if flux else T_bottom.value,
-                           linear_solver="banded", n_save=400)
+                           linear_solver="banded", n_save=400, melt_cap=melt_cap.value)
     except Exception as err:
         status.object = f"⚠️ {err}"
         run_btn.loading = False
@@ -299,9 +332,15 @@ def run(_):
                 else f"at t = {r.t_bed_reaches_pmp/YEAR:.2f} yr")
         lines.append(f"🔥 Bed reaches the pressure-melting point ({r.T_pmp_bed:.2f} °C) {when} "
                      f"→ **temperate (wet) bed**.")
-        lines.append("Note: melting is *flagged only* (not modelled), so ice temperatures shown above "
-                     "T_pmp are not physical. In reality that excess heat would melt ice at the bed.")
+        if m["melt_cap"]:
+            lines.append(_melt_summary(r))
+        else:
+            lines.append("Note: the melting cap is off, so ice temperatures shown above T_pmp are not "
+                         "physical. Turn the cap on to hold the bed at T_pmp and compute melt.")
     else:
+        if m["melt_cap"] and r.melt_total[-1] > 5e-5:
+            lines.append(f"💧 Melt in the column (e.g. summer surface melt): "
+                         f"{r.melt_total[-1]*1000:.1f} mm w.e.")
         lines.append(f"❄️ Bed stays below T_pmp ({r.T_pmp_bed:.2f} °C): **frozen (cold) bed**. "
                      f"Final bed T = {r.T_bed[-1]:.2f} °C.")
     status.object = "  \n".join(lines)
@@ -315,7 +354,7 @@ sidebar = [
     pn.pane.Markdown("### Layers (surface first)"), layer_table,
     pn.Row(material_select, add_btn, remove_btn),
     pn.pane.Markdown("### Surface forcing"), pn.Row(T_mean, amplitude), pn.Row(trend, step_size, step_year),
-    pn.pane.Markdown("### Bottom boundary"), bottom_bc, pn.Row(G_input, T_bottom), steady_info,
+    pn.pane.Markdown("### Bottom boundary"), bottom_bc, pn.Row(G_input, T_bottom), melt_cap, steady_info,
     pn.pane.Markdown("### Numerics"), pn.Row(dz_input, dt_input, years_input), scheme, initial, T_init_bottom, stability,
     run_btn,
 ]

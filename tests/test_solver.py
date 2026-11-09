@@ -100,3 +100,39 @@ def test_bed_reaches_pmp_flag():
                        t_end=5 * YEAR, initial="steady")
     assert r.T_pmp_bed < 0 and np.isfinite(r.t_bed_reaches_pmp)
     assert r.temperate_mask()[-1]
+
+
+# --------------------------------------------------------------------------------------
+# Melting cap
+# --------------------------------------------------------------------------------------
+@pytest.mark.parametrize("scheme, dt_days", [("CN", 36.525), ("CN", 1.0), ("FTCS", 1.0)])
+def test_melt_cap_basal_melt_rate(scheme, dt_days):
+    """Warm-based 50 m ice column: with the cap, the bed sits at T_pmp and the steady
+    basal melt rate equals (G - conducted flux) / (rho_w L), for any stable dt."""
+    from glacier_thermal.materials import LATENT_HEAT_FUSION, RHO_WATER
+    Y = SECONDS_PER_YEAR
+    G, H, k_ice, T_s = 0.1, 50.0, 2.1, -1.0
+    r = run_simulation([make_layer("ice", H)], SurfaceForcing(T_mean=T_s, amplitude=0.0),
+                       G=G, dz=0.5, dt=dt_days * SECONDS_PER_DAY, t_end=400 * Y, scheme=scheme,
+                       initial="steady", melt_cap=True, n_save=20, linear_solver="banded")
+    assert np.all(r.T[:, 1:] <= r.T_pmp[1:] + 1e-9)            # never above T_pmp
+    assert abs(r.T_bed[-1] - r.T_pmp_bed) < 1e-9                # bed held at T_pmp
+    q_up = k_ice * (r.T_pmp_bed - T_s) / H                      # linear steady profile
+    expected = (G - q_up) / (RHO_WATER * LATENT_HEAT_FUSION)   # m w.e. per second
+    t_ago = r.t_all[-1] - 100 * Y
+    j = np.searchsorted(r.t_all, t_ago)
+    rate = (r.melt_basal[-1] - r.melt_basal[j]) / (r.t_all[-1] - r.t_all[j])
+    assert rate == pytest.approx(expected, rel=2e-3)
+    assert r.melt_total[-1] - r.melt_total[j] == pytest.approx(r.melt_basal[-1] - r.melt_basal[j],
+                                                               rel=1e-6)
+
+
+def test_melt_cap_inactive_for_cold_glacier():
+    """A cold-based column never reaches T_pmp: the cap changes nothing."""
+    layers = [make_layer("firn", 15.0), make_layer("ice", 135.0)]
+    kw = dict(G=0.06, dz=1.0, dt=SECONDS_PER_DAY * 5, t_end=5 * SECONDS_PER_YEAR, n_save=10)
+    f = SurfaceForcing(T_mean=-10.0, amplitude=8.0)
+    a = run_simulation(layers, f, melt_cap=False, **kw)
+    b = run_simulation(layers, f, melt_cap=True, **kw)
+    np.testing.assert_allclose(a.T, b.T, atol=1e-12)
+    assert b.melt_total[-1] == 0.0

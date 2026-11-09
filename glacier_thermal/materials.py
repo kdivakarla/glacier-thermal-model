@@ -8,7 +8,8 @@ from dataclasses import dataclass
 # Physical constants
 GRAVITY = 9.81            # m s^-2
 CLAUSIUS_CLAPEYRON = 7.42e-8  # K Pa^-1, pure ice (use 9.8e-8 for air-saturated ice)
-LATENT_HEAT_FUSION = 3.34e5   # J kg^-1 (not used by the MVP; melting is flagged only)
+LATENT_HEAT_FUSION = 3.34e5   # J kg^-1, used by the melting cap
+RHO_WATER = 1000.0            # kg m^-3, to express melt as metres of water
 
 # Allowed layer kinds. "ice" layers are where the pressure-melting point matters;
 # a "rock" layer marks the glacier bed (its top surface).

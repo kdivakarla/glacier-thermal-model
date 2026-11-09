@@ -31,6 +31,15 @@ Boundary conditions:
   (heat in from below)   (heat out through the face above).
   This is equivalent to a ghost node with k dT/dz = G and is second-order accurate.
 * Bottom, Dirichlet (optional): T_{N-1} = T_bottom, handled like the top.
+
+Melting cap (optional, melt_cap=True), see theta_step_capped:
+  Ice cannot be warmer than its pressure-melting point T_pmp. Nodes that would exceed
+  T_pmp are held there as extra Dirichlet rows (T_i^{n+1} = T_pmp,i) inside the same
+  tridiagonal solve. Row i of the ORIGINAL system is then out of balance by
+      r_i = rhs_i - [(I - theta dt A) T^{n+1}]_i      [K]
+  which is the heat that went into melting instead of warming:
+      melt_i = (rho c)_i w_i r_i / (rho_water L)     [m water equivalent],  w_i = cell width.
+  For FTCS this reduces to "reset T_i to T_pmp and melt the excess".
 """
 from dataclasses import dataclass, field
 
@@ -39,6 +48,7 @@ from scipy.linalg import solve_banded
 
 from .forcing import SECONDS_PER_DAY, SECONDS_PER_YEAR
 from .grid import Grid, build_grid, pressure_melting_point
+from .materials import LATENT_HEAT_FUSION, RHO_WATER
 
 # Only the two schemes taught in GPGN 436 are exposed.
 SCHEMES = {"FTCS": 0.0, "CN": 0.5}
@@ -161,6 +171,44 @@ def theta_step(T, lo, di, up, s, dt, theta, T_top, T_bottom=None, solve=thomas_s
     return solve(a, b, c, rhs)
 
 
+def theta_step_capped(T, lo, di, up, s, dt, theta, T_top, T_bottom, solve, can_melt, T_pmp,
+                      fixed):
+    """Theta-method step with the melting cap.
+
+    can_melt  (N,) bool, nodes allowed to sit at T_pmp (ice/firn/snow at or above the bed)
+    fixed     (N,) bool, nodes held at T_pmp last step (a good first guess); updated in place
+    Returns (T^{n+1}, r) where r[i] >= 0 is the melting excess [K] at each held node.
+
+    Active-set loop: hold the current set at T_pmp, solve, then add nodes that still
+    overshoot T_pmp and release held nodes whose balance says they would cool (r < 0).
+    It usually settles in one or two solves.
+    """
+    rhs = T + (1.0 - theta) * dt * apply_operator(lo, di, up, T) + dt * s
+    rhs[0] = T_top
+    if T_bottom is not None:
+        rhs[-1] = T_bottom
+    a = -theta * dt * lo          # left-hand matrix (I - theta dt A); identity for FTCS
+    b = 1.0 - theta * dt * di
+    c = -theta * dt * up
+    fixed &= can_melt
+    for _ in range(T.size):
+        a2, b2, c2, d2 = a.copy(), b.copy(), c.copy(), rhs.copy()
+        a2[fixed], b2[fixed], c2[fixed], d2[fixed] = 0.0, 1.0, 0.0, T_pmp[fixed]
+        T_new = d2 if theta == 0.0 else solve(a2, b2, c2, d2)
+        T_new = np.asarray(T_new, dtype=float)
+        # residual of the original (uncapped) equations
+        r = rhs - b * T_new
+        r[1:] -= a[1:] * T_new[:-1]
+        r[:-1] -= c[:-1] * T_new[1:]
+        add = can_melt & ~fixed & (T_new > T_pmp + 1e-12)
+        drop = fixed & (r < 0.0)
+        if not add.any() and not drop.any():
+            break
+        fixed |= add
+        fixed &= ~drop
+    return T_new, np.where(fixed, np.maximum(r, 0.0), 0.0)
+
+
 def steady_state(grid: Grid, T_top, bottom="flux", G=0.0, T_bottom=None):
     """Solve the steady problem 0 = A T + s with T_0 = T_top (and optionally T_{N-1} = T_bottom)."""
     lo, di, up, s = assemble_operator(grid, bottom, G)
@@ -191,10 +239,14 @@ class SimulationResult:
     envelope_max: np.ndarray  # (N,) max T over the final envelope window
     is_ice: np.ndarray       # (N,) True where the node lies in an ice layer
     meta: dict = field(default_factory=dict)
+    # Melting cap output (zeros when melt_cap=False), metres of water equivalent
+    melt_basal: np.ndarray = None    # (n_steps+1,) cumulative melt at the bed node
+    melt_total: np.ndarray = None    # (n_steps+1,) cumulative melt in the whole column
+    melt_profile: np.ndarray = None  # (N,) cumulative melt at each node
 
     def temperate_mask(self, i=-1):
         """Ice nodes at or above the pressure-melting point in saved profile i."""
-        return self.is_ice & (self.T[i] >= self.T_pmp)
+        return self.is_ice & (self.T[i] >= self.T_pmp - 1e-9)
 
 
 def _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom):
@@ -216,7 +268,7 @@ def _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom):
 def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SECONDS_PER_YEAR,
                    scheme="CN", initial="steady", T_init=None, bottom="flux", T_bottom=None,
                    n_save=500, envelope_window=SECONDS_PER_YEAR, linear_solver="thomas",
-                   k_face_method="harmonic", blowup_limit=1e6):
+                   k_face_method="harmonic", blowup_limit=1e6, melt_cap=False):
     """Run the transient layered heat-conduction model.
 
     layers   list of Layer, surface first
@@ -225,6 +277,7 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
     dz, dt   grid spacing [m] and time step [s];  t_end  run length [s]
     scheme   "FTCS" or "CN"
     initial  "steady" | "uniform" | "linear" | array | callable(z)
+    melt_cap if True, hold ice at or below T_pmp and turn the excess heat into melt
     """
     theta = SCHEMES[scheme]
     solve = LINEAR_SOLVERS[linear_solver]
@@ -236,6 +289,22 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
     T = _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom)
     T[0] = forcing(0.0)
 
+    # Melting cap setup: nodes at or above the bed (rock below the bed is never capped;
+    # the surface node is the air-temperature boundary condition).
+    T_pmp = pressure_melting_point(layers, z)
+    cap = (z <= grid.z_bed + 1e-9) & melt_cap
+    cap[0] = False
+    if bottom == "temperature":
+        cap[-1] = False                    # a fixed bottom temperature is the user's choice
+    fixed = np.zeros(z.size, dtype=bool)
+    width = np.full(z.size, grid.dz)       # control-volume widths
+    width[0] = width[-1] = grid.dz / 2
+    melt_per_K = grid.rhoc * width / (RHO_WATER * LATENT_HEAT_FUSION)   # m w.e. per K excess
+    i_bed = int(np.nonzero(z <= grid.z_bed + 1e-9)[0][-1])   # deepest node at/above the bed
+    if melt_cap:   # an initial state above T_pmp starts at T_pmp (no melt counted)
+        T[cap] = np.minimum(T[cap], T_pmp[cap])
+    melt_profile = np.zeros(z.size)
+
     # Use a whole number of steps that lands exactly on t_end; dt is only ever
     # reduced (never increased), so a stable FTCS choice stays stable.
     n_steps = max(1, int(np.ceil(t_end / dt - 1e-9)))
@@ -244,6 +313,8 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
     t_all = np.arange(n_steps + 1) * dt
     T_bed = np.full(n_steps + 1, np.nan)
     T_bed[0] = np.interp(grid.z_bed, z, T)
+    melt_basal = np.zeros(n_steps + 1)
+    melt_total = np.zeros(n_steps + 1)
     saved_t, saved_T = [0.0], [T.copy()]
     env_start = t_all[-1] - envelope_window
     env_min = T.copy() if env_start <= 0 else np.full(z.size, np.inf)
@@ -252,7 +323,14 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
 
     for n in range(1, n_steps + 1):
         t = t_all[n]
-        T = theta_step(T, lo, di, up, s, dt, theta, forcing(t), T_bottom, solve)
+        if melt_cap:
+            T, excess = theta_step_capped(T, lo, di, up, s, dt, theta, forcing(t), T_bottom,
+                                          solve, cap, T_pmp, fixed)
+            melt_profile += excess * melt_per_K
+        else:
+            T = theta_step(T, lo, di, up, s, dt, theta, forcing(t), T_bottom, solve)
+        melt_basal[n] = melt_profile[i_bed]
+        melt_total[n] = melt_profile.sum()
         T_bed[n] = np.interp(grid.z_bed, z, T)
         if t >= env_start:
             np.minimum(env_min, T, out=env_min)
@@ -266,9 +344,8 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
             saved_T.append(T.copy())
             break
 
-    T_pmp = pressure_melting_point(layers, z)
     T_pmp_bed = float(pressure_melting_point(layers, grid.z_bed)[0])
-    reached = np.nonzero(T_bed >= T_pmp_bed)[0]
+    reached = np.nonzero(T_bed >= T_pmp_bed - 1e-6)[0]   # tolerance: capped bed sits at T_pmp
     layer_idx = np.clip(np.searchsorted(grid.interfaces, z, side="right") - 1, 0, len(layers) - 1)
     is_ice = np.array([layers[j].kind == "ice" for j in layer_idx])
 
@@ -281,5 +358,7 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
         meta=dict(scheme=scheme, theta=theta, dt=dt, dz=grid.dz, N=grid.N, G=G,
                   bottom=bottom, dt_limit_explicit=dt_limit,
                   explicit_stable=(theta > 0) or dt <= dt_limit * (1 + 1e-12),
-                  blew_up=blew_up, n_steps=n_steps, years=t_end / SECONDS_PER_YEAR),
+                  blew_up=blew_up, n_steps=n_steps, years=t_end / SECONDS_PER_YEAR,
+                  melt_cap=melt_cap),
+        melt_basal=melt_basal, melt_total=melt_total, melt_profile=melt_profile,
     )

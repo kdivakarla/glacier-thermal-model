@@ -32,8 +32,12 @@ $$\rho(z)\,c(z)\,\frac{\partial T}{\partial t} = \frac{\partial}{\partial z}\lef
   with a cold bed and keep the geothermal flux. The flux then warms the bed toward that steady value
   over a time of about $H^2/\kappa$.
 * **Pressure-melting point:** $T_\text{pmp}(z) = -\beta P(z)$, with overburden pressure $P = g\int_0^z\rho\,dz'$ and
-  β = 7.42×10⁻⁸ K Pa⁻¹. **The current version flags melting only:** it reports where and when ice
-  reaches $T_\text{pmp}$, but it does not cap temperature or model melting.
+  β = 7.42×10⁻⁸ K Pa⁻¹.
+* **Melting cap** (`melt_cap=True`; on by default in the app): ice cannot warm above $T_\text{pmp}$.
+  Nodes that would exceed it are held at $T_\text{pmp}$, and the heat they would have gained melts ice instead,
+  reported as metres of water equivalent (w.e.): $\text{melt} = (\rho c)\,w\,\Delta T_\text{excess}/(\rho_w L)$,
+  with cell width w and latent heat L = 3.34×10⁵ J kg⁻¹. A warm-based glacier's bed then stays at
+  $T_\text{pmp}$, and the steady basal melt rate is $(G - k\,\partial T/\partial z)/(\rho_w L)$.
 
 ## Numerical method (`glacier_thermal/solver.py`)
 
@@ -54,6 +58,11 @@ $$\rho(z)\,c(z)\,\frac{\partial T}{\partial t} = \frac{\partial}{\partial z}\lef
   The bottom flux uses a half-cell energy balance,
   $(\rho c)\tfrac{\Delta z}{2}\tfrac{dT_{N-1}}{dt} = G - k_{N-3/2}\tfrac{T_{N-1}-T_{N-2}}{\Delta z}$.
   This is equivalent to a ghost node and is second-order accurate.
+* **Melting cap:** `theta_step_capped` holds nodes at $T_\text{pmp}$ as extra Dirichlet rows inside the same
+  tridiagonal solve. The leftover imbalance of each held row is the heat that melted ice. It repeats the solve
+  until no node overshoots and no held node would cool (usually one or two solves). For FTCS this is
+  "reset to $T_\text{pmp}$ and melt the excess". Because the cap is implicit, the basal melt rate is correct
+  even for large CN time steps (tested against the analytical rate to 0.2%).
 * **Steady state:** `steady_state` solves $A T + s = 0$ with the same operator and the same Thomas solver.
 
 ## Verification
@@ -93,7 +102,8 @@ panel serve app.py --show
 2. **Surface forcing:** mean air temperature, seasonal amplitude, warming trend, and an optional step change.
 3. **Bottom boundary:** geothermal flux G (typically 0.04–0.10 W m⁻²) or a fixed temperature. With a flux
    bottom, the app shows the steady-state bed temperature for the current settings and whether it is above
-   the pressure-melting point. Choose the "Linear: surface → chosen bottom temperature" initial condition to
+   the pressure-melting point. The **melting cap** checkbox (on by default) keeps ice at or below
+   $T_\text{pmp}$ and computes melt; turn it off to see the uncapped heat equation. Choose the "Linear: surface → chosen bottom temperature" initial condition to
    start with a cold bed and watch G warm it.
 4. **Numerics:** Δz, Δt, run length, and scheme (CN or FTCS). The FTCS stability limit updates live.
 5. Press **Run simulation**. The outputs are:
@@ -102,7 +112,9 @@ panel serve app.py --show
      through time (⏸ pauses; − and + change the speed);
    * a depth–time temperature map;
    * the "trumpet curve": min/max temperature over the final year;
-   * bed temperature against time, with the time it first reaches $T_\text{pmp}$ (if it does).
+   * bed temperature against time, with the time it first reaches $T_\text{pmp}$ (if it does), and
+     cumulative basal melt below it when the bed melts. The status line gives total basal melt, the
+     melt rate over the final year, and any melt elsewhere in the column.
 
 ## Working example (headless, no UI)
 
@@ -156,8 +168,10 @@ tests/                pytest checks
 
 ## Limitations
 
-1D vertical conduction only: no ice flow (advection), no strain heating, no phase change (melting is
-flagged, not modelled), and properties do not depend on temperature. See the discussion at the end of the
+1D vertical conduction only: no ice flow (advection), no strain heating, and properties do not depend
+on temperature. The melting cap counts meltwater but does not drain, store or refreeze it, and the ice
+column does not thin as it melts. Surface melt is driven by conduction from the air temperature only (no
+surface energy balance), so it underestimates real summer melt. See the discussion at the end of the
 verification notebook.
 
 ## References

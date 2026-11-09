@@ -225,8 +225,10 @@ Interface polish carries little weight in grading — keep it clean and function
 
 - **Schemes:** FTCS + Crank–Nicolson only (θ-method code path); CN is the default. Thomas algorithm
   (adapted from the course TDMAsolver) for the tridiagonal solve; the app uses `solve_banded` for speed.
-- **Pressure-melting point:** flag only for the MVP. Known consequence: thick ice with high G can show
-  temperatures far above T_pmp (non-physical); the app says so. Cap + melt is the top extension candidate.
+- **Pressure-melting point:** cap + melt implemented (`melt_cap=True`, on by default in the app, off by
+  default in `run_simulation` so the verified heat equation is unchanged). Implicit cap: melting nodes are
+  held at T_pmp inside the tridiagonal solve; the row imbalance is the melt (m w.e.). Tested against the
+  analytical steady basal melt rate.
 - **Bedrock:** optional layer (`kind="rock"`); the bed is the top of the first rock layer, else z = H.
 - **Grid:** layer interfaces may fall anywhere; face k = series-resistance (harmonic) average over
   [z_i, z_{i+1}], node ρc = control-volume average. Bottom flux BC = half-cell energy balance.

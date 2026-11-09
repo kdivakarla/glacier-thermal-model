@@ -8,7 +8,7 @@
   required verification tests, and code organization. Claude Code checked the brief against the assignment
   PDF and against the course Module 05 notebook. It confirmed that FTCS, Crank–Nicolson and the Thomas
   algorithm were covered, and asked me to make the design decisions: which schemes to expose (CN + FTCS),
-  flag-only melting for the MVP, and bedrock as an optional layer.
+  flag-only melting for the MVP (later replaced by the melting cap), and bedrock as an optional layer.
 * **Code generation:** Claude Code wrote the first versions of the `glacier_thermal` package (materials,
   grid, forcing, solver, analytical solutions), `app.py`, the pytest suite, the example script, and the
   verification notebook. The solver is commented with the discrete equations it implements.
@@ -16,6 +16,10 @@
   was rounded, so runs could end slightly before `t_end`. The solver now adjusts Δt so the run ends exactly
   at `t_end`. It also redesigned the Crank–Nicolson Δt study for the step-change test so that the time
   error is separated from the space error.
+* **Melting cap:** at my request the agent added the melting cap. A first version (reset to T_pmp
+  after each step) spread the melt over nodes above the bed for large CN time steps. It was replaced by
+  an implicit version that holds melting nodes at T_pmp inside the tridiagonal solve, and was tested against
+  the analytical basal melt rate.
 * **Documentation:** first drafts of the README, the notebook text, and this file.
 
 ## My responsibility
