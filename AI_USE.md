@@ -20,6 +20,9 @@
   after each step) spread the melt over nodes above the bed for large CN time steps. It was replaced by
   an implicit version that holds melting nodes at T_pmp inside the tridiagonal solve, and was tested against
   the analytical basal melt rate.
+* **Ice flow (advection):** at my request the agent added the vertical-flow term (central and upwind
+  differencing in the same tridiagonal operator), the Robin (1955) analytical solution, tests, and notebook
+  Tests 4–5 (Robin profile with refinement study; melting-cap basal melt rate).
 * **Documentation:** first drafts of the README, the notebook text, and this file.
 
 ## My responsibility
@@ -33,7 +36,7 @@ assistance, as the course requires. *(Update this section as you review each mod
 * `thomas_solve` in `glacier_thermal/solver.py` is adapted from the course `TDMAsolver`
   (J. Shragge, GPGN 436 Module 05, Colorado School of Mines).
 * The θ-method, FTCS, Crank–Nicolson, and von Neumann stability follow the GPGN 436/536 Module 05 notes.
-* Analytical solutions: Carslaw & Jaeger (1959), *Conduction of Heat in Solids*; Turcotte & Schubert (2014),
+* Analytical solutions: Carslaw & Jaeger (1959), *Conduction of Heat in Solids*; Robin (1955), *J. Glaciol.* 2(18); Turcotte & Schubert (2014),
   *Geodynamics*.
 * Glacier thermal properties and the pressure-melting point: Cuffey & Paterson (2010), *The Physics of Glaciers*, 4th ed.
 * Libraries: NumPy, SciPy (`solve_banded`, `erfc`), Matplotlib, Panel, pandas.

@@ -7,6 +7,7 @@ from glacier_thermal import (SECONDS_PER_DAY, SECONDS_PER_YEAR, SurfaceForcing, 
                              thomas_solve)
 from glacier_thermal.analytical import periodic_halfspace, steady_layered, step_halfspace
 from glacier_thermal.solver import banded_solve
+from glacier_thermal import velocity_profile
 
 DAY, YEAR = SECONDS_PER_DAY, SECONDS_PER_YEAR
 
@@ -136,3 +137,41 @@ def test_melt_cap_inactive_for_cold_glacier():
     b = run_simulation(layers, f, melt_cap=True, **kw)
     np.testing.assert_allclose(a.T, b.T, atol=1e-12)
     assert b.melt_total[-1] == 0.0
+
+
+# --------------------------------------------------------------------------------------
+# Ice flow (advection)
+# --------------------------------------------------------------------------------------
+@pytest.mark.parametrize("advection, order", [("central", 2.0), ("upwind", 1.0)])
+def test_advection_matches_robin_and_converges(advection, order):
+    """Steady advection-diffusion vs Robin (1955): central O(dz^2), upwind O(dz)."""
+    from glacier_thermal import velocity_profile
+    from glacier_thermal.analytical import robin_steady
+    H, T_s, G, a = 1000.0, -20.0, 0.06, 0.3 / YEAR
+    kappa = make_layer("ice", 1.0).diffusivity
+    dzs, errs = [20.0, 10.0, 5.0, 2.5], []
+    for dz in dzs:
+        g = build_grid([make_layer("ice", H)], dz)
+        T = steady_state(g, T_s, "flux", G, w=velocity_profile(g, a), advection=advection)
+        errs.append(np.max(np.abs(T - robin_steady(g.z, H, T_s, G, 2.1, kappa, a))))
+    slope = np.polyfit(np.log(dzs), np.log(errs), 1)[0]
+    assert slope == pytest.approx(order, abs=0.1)
+    assert errs[-1] < (1e-4 if advection == "central" else 0.03)
+
+
+def test_zero_accumulation_is_pure_conduction():
+    layers = [make_layer("firn", 15.0), make_layer("ice", 135.0)]
+    kw = dict(G=0.06, dz=1.0, dt=5 * DAY, t_end=2 * YEAR, n_save=10)
+    f = SurfaceForcing(T_mean=-10.0, amplitude=8.0)
+    a = run_simulation(layers, f, **kw)
+    b = run_simulation(layers, f, accumulation=0.0, advection="upwind", **kw)
+    np.testing.assert_array_equal(a.T, b.T)
+
+
+def test_flow_cools_the_bed():
+    """Downward ice flow carries cold ice toward the bed (Pe ~ 9 for 1000 m, 0.3 m/yr)."""
+    layers = [make_layer("ice", 1000.0)]
+    beds = [steady_state(build_grid(layers, 5.0), -20.0, "flux", 0.06,
+                         w=velocity_profile(build_grid(layers, 5.0), a))[-1]
+            for a in (0.0, 0.3 / YEAR)]
+    assert beds[0] > 8.0 and beds[1] < -7.5

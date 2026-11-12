@@ -2,25 +2,30 @@
 
 GPGN 436/536 final project. An interactive Python app that simulates **transient heat conduction
 through a layered glacier column** (snow, firn, ice, debris, bedrock) driven by surface air temperature
-and geothermal heat flux. It answers four questions:
+and geothermal heat flux, with optional downward ice flow. It answers five questions:
 
 1. How deep does the annual temperature cycle penetrate, and why is the ~10–15 m temperature close to the mean annual air temperature?
 2. How much does a low-conductivity snow/firn blanket insulate the ice beneath it?
 3. How long does a surface warming step or trend take to reach the bed?
 4. Given the geothermal flux and the thickness, is the bed frozen or at the **pressure-melting point**?
    A temperate (wet) bed allows basal sliding and meltwater; a frozen bed does not.
+5. How much does ice flow (snow accumulation burying older ice) cool the bed?
 
 ## Governing equation
 
 A 1D parabolic PDE with depth-dependent properties, z positive downward:
 
-$$\rho(z)\,c(z)\,\frac{\partial T}{\partial t} = \frac{\partial}{\partial z}\left[k(z)\,\frac{\partial T}{\partial z}\right]$$
+$$\rho(z)\,c(z)\left[\frac{\partial T}{\partial t} + w\,\frac{\partial T}{\partial z}\right] = \frac{\partial}{\partial z}\left[k(z)\,\frac{\partial T}{\partial z}\right]$$
+
+The equation is **parabolic** (first order in time, second order in space), with or without the flow term.
+Its steady state (∂T/∂t = 0) is a boundary-value problem, the elliptic counterpart.
 
 | Symbol | Meaning | Units |
 |---|---|---|
 | T | temperature | °C |
 | ρ, c, k | density, specific heat, thermal conductivity | kg m⁻³, J kg⁻¹ K⁻¹, W m⁻¹ K⁻¹ |
 | κ = k/(ρc) | thermal diffusivity | m² s⁻¹ |
+| w | downward ice velocity (0 = no flow) | m s⁻¹ |
 
 * **Top (z = 0), Dirichlet:** $T(0,t) = T_\text{mean} + A\sin(2\pi t/P) + r\,t + \Delta T\,H(t-t_0)$:
   a seasonal cycle, a warming trend r (°C/yr), and an optional step change.
@@ -33,6 +38,11 @@ $$\rho(z)\,c(z)\,\frac{\partial T}{\partial t} = \frac{\partial}{\partial z}\lef
   over a time of about $H^2/\kappa$.
 * **Pressure-melting point:** $T_\text{pmp}(z) = -\beta P(z)$, with overburden pressure $P = g\int_0^z\rho\,dz'$ and
   β = 7.42×10⁻⁸ K Pa⁻¹.
+* **Ice flow (advection, `glacier_thermal/flow.py`):** snow accumulating at rate a (m of ice per year) buries
+  older ice, which moves down with $w(z) = a\,(1 - z/z_\text{bed})$ (Robin, 1955): a at the surface, 0 at a frozen
+  bed, 0 in bedrock. The **Péclet number** $Pe = aH/\kappa$ compares heat carried by flow with heat spread by
+  conduction. For Pe ≫ 1 cold surface ice is carried down and the bed stays cold: 1000 m of ice at −20 °C with
+  G = 0.06 W m⁻² has a melting bed with no flow but a −7.9 °C bed with a = 0.3 m/yr (Pe ≈ 9).
 * **Melting cap** (`melt_cap=True`; on by default in the app): ice cannot warm above $T_\text{pmp}$.
   Nodes that would exceed it are held at $T_\text{pmp}$, and the heat they would have gained melts ice instead,
   reported as metres of water equivalent (w.e.): $\text{melt} = (\rho c)\,w\,\Delta T_\text{excess}/(\rho_w L)$,
@@ -52,6 +62,10 @@ $$\rho(z)\,c(z)\,\frac{\partial T}{\partial t} = \frac{\partial}{\partial z}\lef
   * θ = 0: **FTCS** (explicit, O(Δt, Δz²)). Stable only for Δt ≤ Δz²/(2κ); the app shows this limit live
     and lets you watch FTCS blow up beyond it.
   * θ = ½: **Crank–Nicolson** (implicit, O(Δt², Δz²)), unconditionally stable. This is the default.
+* **Advection term:** $-w_i\,(T_{i+1}-T_{i-1})/2\Delta z$ (central, O(Δz²), the default) or
+  $-w_i\,(T_i - T_{i-1})/\Delta z$ (upwind, O(Δz), no wiggles). Both only touch $T_{i-1}, T_i, T_{i+1}$, so the
+  matrix stays tridiagonal and the θ-method and Thomas solver are unchanged. Central differences wiggle when the
+  grid Péclet number $w\Delta z/\kappa > 2$; for glacier speeds (cm/yr) it is below 0.1, and the app shows it.
 * **Linear solve:** the left-hand matrix is tridiagonal and is solved with the **Thomas algorithm**
   (`thomas_solve`, adapted from the course `TDMAsolver`). The app uses SciPy's `solve_banded` on the same
   matrix for speed; the two agree to ~10⁻¹³ (tested).
@@ -69,13 +83,15 @@ $$\rho(z)\,c(z)\,\frac{\partial T}{\partial t} = \frac{\partial}{\partial z}\lef
 ## Verification
 
 [`verification.ipynb`](verification.ipynb) imports the same `glacier_thermal` package as the app and
-compares it with three analytical solutions. Each test includes plots, L∞/L2 errors and refinement studies:
+compares it with five analytical solutions. Each test includes plots, L∞/L2 errors and refinement studies:
 
 | Test | Analytical solution | Result |
 |---|---|---|
 | Periodic surface forcing, homogeneous ice | $T_\text{mean} + A e^{-z/d}\sin(\omega t - z/d)$ | O(Δz²), CN O(Δt²), FTCS O(Δt) |
 | Step change at the surface | $T_0 + (T_s - T_0)\,\text{erfc}(z/2\sqrt{\kappa t})$ | O(Δz²), O(Δt²); CN oscillations at large α discussed |
 | Two-layer (firn/ice) steady state with geothermal flux | piecewise linear, slope G/kⱼ | exact to round-off with the harmonic mean; an arithmetic mean gives O(Δz) error |
+| Ice flow, steady advection–diffusion (Pe ≈ 1–29) | Robin (1955) erf profile | central O(Δz²), upwind O(Δz); CN transient relaxes to it |
+| Melting cap, warm-based column | basal melt rate $[G - k(T_\text{pmp}-T_s)/H]/(\rho_w L)$ | exact to ~10⁻¹¹ for CN (Δt 1–36 days) and FTCS |
 
 ## Installation
 
@@ -106,8 +122,10 @@ panel serve app.py --show
    the pressure-melting point. The **melting cap** checkbox (on by default) keeps ice at or below
    $T_\text{pmp}$ and computes melt; turn it off to see the uncapped heat equation. Choose the "Linear: surface → chosen bottom temperature" initial condition to
    start with a cold bed and watch G warm it.
-4. **Numerics:** Δz, Δt, run length, and scheme (CN or FTCS). The FTCS stability limit updates live.
-5. Press **Run simulation**. The outputs are:
+4. **Ice flow:** accumulation rate in m of ice per year (0 = off) and central/upwind differencing. The app shows
+   the Péclet number and warns if the grid Péclet number exceeds 2 with central differences.
+5. **Numerics:** Δz, Δt, run length, and scheme (CN or FTCS). The FTCS stability limit updates live.
+6. Press **Run simulation**. The outputs are:
    * the temperature profile at any saved time (slider), with layers shaded and $T_\text{pmp}$ overlaid.
      The temperature axis is fixed for the whole run. Press ▶ under "Animate profile" to play the profile
      through time (⏸ pauses; − and + change the speed);
@@ -158,6 +176,7 @@ pytest -q
 glacier_thermal/      simulation package (no UI imports)
   materials.py        Layer dataclass, default property table, constants
   grid.py             grid, harmonic-mean face conductivity, pressure-melting point
+  flow.py             ice-flow velocity profile, Péclet numbers
   forcing.py          surface air-temperature forcing (sinusoid + trend + step; CSV time series)
   solver.py           operator assembly, FTCS / Crank–Nicolson stepping, Thomas solver, steady state
   analytical.py       analytical solutions used for verification
@@ -169,8 +188,9 @@ tests/                pytest checks
 
 ## Limitations
 
-1D vertical conduction only: no ice flow (advection), no strain heating, and properties do not depend
-on temperature. The melting cap counts meltwater but does not drain, store or refreeze it, and the ice
+1D vertical heat transport only. Ice flow uses the simple Robin velocity profile (linear in depth, ice-equivalent
+accumulation, no faster flow in less dense firn, no horizontal flow). No strain heating, and properties do not
+depend on temperature. The melting cap counts meltwater but does not drain, store or refreeze it, and the ice
 column does not thin as it melts. Surface melt is not modelled (it needs a surface energy balance);
 with the cap on, the surface simply stays at 0 °C while the air is warmer. See the discussion at the end of the
 verification notebook.
@@ -179,6 +199,8 @@ verification notebook.
 
 * Cuffey, K. M. & Paterson, W. S. B. (2010). *The Physics of Glaciers*, 4th ed. Elsevier. (Ch. 9, ice temperature)
 * Carslaw, H. S. & Jaeger, J. C. (1959). *Conduction of Heat in Solids*, 2nd ed. Oxford. (periodic and erfc solutions)
+* Robin, G. de Q. (1955). Ice movement and temperature distribution in glaciers and ice sheets.
+  *Journal of Glaciology*, 2(18), 523–532. (steady advection–diffusion solution)
 * Turcotte, D. L. & Schubert, G. (2014). *Geodynamics*, 3rd ed. Cambridge. (Ch. 4, heat transfer)
 * GPGN 436/536 course notebooks, Module 05 *Parabolic PDEs* (J. Shragge & G. Jin, Colorado School of Mines):
   FTCS, Crank–Nicolson, von Neumann stability, `TDMAsolver`.

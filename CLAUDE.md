@@ -229,6 +229,9 @@ Interface polish carries little weight in grading — keep it clean and function
   default in `run_simulation` so the verified heat equation is unchanged). Implicit cap: melting nodes are
   held at T_pmp inside the tridiagonal solve; the row imbalance is the melt (m w.e.). Tested against the
   analytical steady basal melt rate.
+- **Ice flow:** implemented (`flow.py`, `accumulation=` in `run_simulation`, m/s ice equivalent).
+  w = a(1 − z/z_bed), 0 in rock; central (default) or upwind differencing; verified vs Robin (1955) in
+  notebook Test 4. Melting cap verified in notebook Test 5.
 - **Bedrock:** optional layer (`kind="rock"`); the bed is the top of the first rock layer, else z = H.
 - **Grid:** layer interfaces may fall anywhere; face k = series-resistance (harmonic) average over
   [z_i, z_{i+1}], node ρc = control-volume average. Bottom flux BC = half-cell energy balance.

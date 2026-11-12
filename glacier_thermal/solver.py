@@ -1,13 +1,21 @@
 """Finite-difference solver for the 1D layered heat equation
 
-    rho(z) c(z) dT/dt = d/dz [ k(z) dT/dz ]          (z positive downward)
+    rho(z) c(z) [dT/dt + w dT/dz] = d/dz [ k(z) dT/dz ]          (z positive downward)
+
+w is the downward ice velocity (flow.py); w = 0 gives pure conduction.
 
 Spatial discretization (conservative / finite-volume form, see grid.py):
 
     (rho c)_i dT_i/dt = [ k_{i+1/2} (T_{i+1} - T_i) - k_{i-1/2} (T_i - T_{i-1}) ] / dz^2
 
-We write this for every node as  dT/dt = A T + s,  where A is TRIDIAGONAL
-(stored as three diagonals lo, di, up) and s holds the geothermal-flux source.
+Ice flow adds an advection term at the interior nodes, either
+
+    - w_i (T_{i+1} - T_{i-1}) / (2 dz)      central, O(dz^2), wiggles if w dz / kappa > 2
+    - w_i (T_i - T_{i-1}) / dz              upwind (w > 0), O(dz), never wiggles
+
+Both only touch T_{i-1}, T_i, T_{i+1}, so we still write every node as  dT/dt = A T + s,
+where A is TRIDIAGONAL (stored as three diagonals lo, di, up) and s holds the
+geothermal-flux source.
 
 Time discretization (theta-method, from GPGN 436 Module 05):
 
@@ -50,6 +58,7 @@ from scipy.linalg import solve_banded
 
 from .forcing import SECONDS_PER_DAY, SECONDS_PER_YEAR
 from .grid import Grid, build_grid, pressure_melting_point
+from .flow import cell_peclet_number, peclet_number, velocity_profile
 from .materials import LATENT_HEAT_FUSION, RHO_WATER
 
 # Only the two schemes taught in GPGN 436 are exposed.
@@ -97,10 +106,12 @@ LINEAR_SOLVERS = {"thomas": thomas_solve, "banded": banded_solve}
 # --------------------------------------------------------------------------------------
 # Spatial operator  dT/dt = A T + s
 # --------------------------------------------------------------------------------------
-def assemble_operator(grid: Grid, bottom="flux", G=0.0):
+def assemble_operator(grid: Grid, bottom="flux", G=0.0, w=None, advection="central"):
     """Return the diagonals (lo, di, up) of A and the source vector s.
 
     Row i of A T is  lo[i] T[i-1] + di[i] T[i] + up[i] T[i+1].
+    w          downward ice velocity at each node [m s^-1] (None = no flow)
+    advection  "central" or "upwind" differencing of w dT/dz
     """
     N, dz, kf, rhoc = grid.N, grid.dz, grid.k_face, grid.rhoc
     lo, di, up, s = (np.zeros(N) for _ in range(4))
@@ -109,19 +120,35 @@ def assemble_operator(grid: Grid, bottom="flux", G=0.0):
     # dT_i/dt = [k_{i-1/2} T_{i-1} - (k_{i-1/2} + k_{i+1/2}) T_i + k_{i+1/2} T_{i+1}] / ((rho c)_i dz^2)
     i = np.arange(1, N - 1)
     k_minus, k_plus = kf[i - 1], kf[i]          # k_{i-1/2}, k_{i+1/2}
-    w = 1.0 / (rhoc[i] * dz**2)
-    lo[i] = w * k_minus
-    di[i] = -w * (k_minus + k_plus)
-    up[i] = w * k_plus
+    coef = 1.0 / (rhoc[i] * dz**2)
+    lo[i] = coef * k_minus
+    di[i] = -coef * (k_minus + k_plus)
+    up[i] = coef * k_plus
+
+    # Advection (ice flow) at interior nodes:  dT_i/dt += - w_i dT/dz
+    if w is not None and np.any(w):
+        wi = np.asarray(w, dtype=float)[i]
+        if advection == "central":       # - w_i (T_{i+1} - T_{i-1}) / (2 dz)
+            lo[i] += wi / (2 * dz)
+            up[i] -= wi / (2 * dz)
+        elif advection == "upwind":      # take the difference on the side the ice comes FROM
+            down, upw = np.maximum(wi, 0.0), np.minimum(wi, 0.0)
+            lo[i] += down / dz           # w > 0: - w_i (T_i - T_{i-1}) / dz
+            di[i] -= down / dz
+            di[i] += upw / dz            # w < 0: - w_i (T_{i+1} - T_i) / dz
+            up[i] -= upw / dz
+        else:
+            raise ValueError("advection must be 'central' or 'upwind'")
 
     # Row 0 stays all zeros: the top node is Dirichlet (set in the time step).
 
     if bottom == "flux":
         # Half-cell balance: (rho c) (dz/2) dT/dt = G - k_{N-3/2} (T_{N-1} - T_{N-2}) / dz
         # => dT_{N-1}/dt = 2 k (T_{N-2} - T_{N-1}) / ((rho c) dz^2) + 2 G / ((rho c) dz)
-        w = 2.0 / (rhoc[-1] * dz**2)
-        lo[-1] = w * kf[-1]
-        di[-1] = -w * kf[-1]
+        # (w = 0 at the bed, so there is no advection term in this row.)
+        coef = 2.0 / (rhoc[-1] * dz**2)
+        lo[-1] = coef * kf[-1]
+        di[-1] = -coef * kf[-1]
         s[-1] = 2.0 * G / (rhoc[-1] * dz)
     elif bottom != "temperature":   # "temperature": row N-1 stays zero (Dirichlet)
         raise ValueError("bottom must be 'flux' or 'temperature'")
@@ -136,14 +163,16 @@ def apply_operator(lo, di, up, T):
     return AT
 
 
-def explicit_dt_limit(grid: Grid, bottom="flux"):
+def explicit_dt_limit(grid: Grid, bottom="flux", w=None, advection="central"):
     """Largest stable FTCS time step [s].
 
     FTCS stays stable (and non-oscillatory) when 1 + dt * di_i >= 0 for every row,
     i.e. dt <= 1 / max|di_i|. For a homogeneous medium this is dt <= dz^2 / (2 kappa),
-    the von Neumann limit alpha = kappa dt / dz^2 <= 1/2 from class.
+    the von Neumann limit alpha = kappa dt / dz^2 <= 1/2 from class. Upwind advection
+    makes di more negative (adds the CFL-type limit w dt / dz); for glacier speeds
+    (cm/yr) diffusion still sets the limit.
     """
-    _, di, _, _ = assemble_operator(grid, bottom)
+    _, di, _, _ = assemble_operator(grid, bottom, w=w, advection=advection)
     return 1.0 / np.max(-di)
 
 
@@ -211,9 +240,10 @@ def theta_step_capped(T, lo, di, up, s, dt, theta, T_top, T_bottom, solve, can_m
     return T_new, np.where(fixed, np.maximum(r, 0.0), 0.0)
 
 
-def steady_state(grid: Grid, T_top, bottom="flux", G=0.0, T_bottom=None):
+def steady_state(grid: Grid, T_top, bottom="flux", G=0.0, T_bottom=None, w=None,
+                 advection="central"):
     """Solve the steady problem 0 = A T + s with T_0 = T_top (and optionally T_{N-1} = T_bottom)."""
-    lo, di, up, s = assemble_operator(grid, bottom, G)
+    lo, di, up, s = assemble_operator(grid, bottom, G, w, advection)
     a, b, c, d = lo.copy(), di.copy(), up.copy(), -s
     b[0], d[0] = 1.0, T_top                     # Dirichlet top
     if bottom == "temperature":
@@ -251,14 +281,14 @@ class SimulationResult:
         return self.is_ice & (self.T[i] >= self.T_pmp - 1e-9)
 
 
-def _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom):
+def _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom, w, advection):
     z = grid.z
     if callable(initial):
         return np.asarray(initial(z), dtype=float)
     if not isinstance(initial, str):
         return np.asarray(initial, dtype=float).copy()
     if initial == "steady":
-        return steady_state(grid, forcing.T_mean, bottom, G, T_bottom)
+        return steady_state(grid, forcing.T_mean, bottom, G, T_bottom, w, advection)
     if initial == "uniform":
         T0 = forcing.T_mean if T_init is None else T_init
         return np.full(z.size, float(T0))
@@ -270,7 +300,8 @@ def _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom):
 def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SECONDS_PER_YEAR,
                    scheme="CN", initial="steady", T_init=None, bottom="flux", T_bottom=None,
                    n_save=500, envelope_window=SECONDS_PER_YEAR, linear_solver="thomas",
-                   k_face_method="harmonic", blowup_limit=1e6, melt_cap=False):
+                   k_face_method="harmonic", blowup_limit=1e6, melt_cap=False,
+                   accumulation=0.0, advection="central"):
     """Run the transient layered heat-conduction model.
 
     layers   list of Layer, surface first
@@ -280,15 +311,19 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
     scheme   "FTCS" or "CN"
     initial  "steady" | "uniform" | "linear" | array | callable(z)
     melt_cap if True, hold ice at or below T_pmp and turn the excess heat into melt
+    accumulation  ice-equivalent accumulation rate a [m s^-1]; sets the downward ice
+             velocity w(z) = a (1 - z/z_bed) (0 = no flow, pure conduction)
+    advection "central" or "upwind" differencing of the flow term
     """
     theta = SCHEMES[scheme]
     solve = LINEAR_SOLVERS[linear_solver]
     grid = build_grid(layers, dz, k_face_method)
     z = grid.z
-    lo, di, up, s = assemble_operator(grid, bottom, G)
-    dt_limit = explicit_dt_limit(grid, bottom)
+    w = velocity_profile(grid, accumulation)
+    lo, di, up, s = assemble_operator(grid, bottom, G, w, advection)
+    dt_limit = explicit_dt_limit(grid, bottom, w, advection)
 
-    T = _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom)
+    T = _initial_profile(grid, forcing, initial, T_init, bottom, G, T_bottom, w, advection)
     T[0] = forcing(0.0)
 
     # Melting cap setup: nodes at or above the bed (rock below the bed is never capped;
@@ -367,6 +402,8 @@ def run_simulation(layers, forcing, G=0.06, dz=0.5, dt=SECONDS_PER_DAY, t_end=SE
                   bottom=bottom, dt_limit_explicit=dt_limit,
                   explicit_stable=(theta > 0) or dt <= dt_limit * (1 + 1e-12),
                   blew_up=blew_up, n_steps=n_steps, years=t_end / SECONDS_PER_YEAR,
-                  melt_cap=melt_cap),
+                  melt_cap=melt_cap, accumulation=accumulation, advection=advection,
+                  peclet=peclet_number(grid, accumulation),
+                  cell_peclet=cell_peclet_number(grid, w)),
         melt_basal=melt_basal, melt_total=melt_total, melt_profile=melt_profile,
     )

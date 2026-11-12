@@ -1,6 +1,6 @@
 """Analytical solutions used to verify the solver (Carslaw & Jaeger, 1959; Turcotte & Schubert)."""
 import numpy as np
-from scipy.special import erfc
+from scipy.special import erf, erfc
 
 from .grid import layer_overlaps
 
@@ -40,3 +40,20 @@ def steady_layered(z, layers, T_top, G):
     k = np.array([L.k for L in layers])
     z = np.atleast_1d(z)
     return np.array([T_top + G * np.sum(layer_overlaps(layers, 0.0, zi) / k) for zi in z])
+
+
+def robin_steady(z, H, T_s, G, k, kappa, accumulation):
+    """Robin (1955): steady temperature in a uniform ice column of thickness H with
+    downward velocity w(z) = a (1 - z/H), surface T = T_s and geothermal flux G at the bed.
+
+    With zeta = H - z (height above the bed) and l = sqrt(2 kappa H / a):
+
+        T(z) = T_s + (G/k) (sqrt(pi) l / 2) [ erf(H/l) - erf(zeta/l) ]
+
+    For a -> 0 this becomes the straight line T_s + G z / k.
+    """
+    z = np.asarray(z, dtype=float)
+    if accumulation == 0:
+        return T_s + G * z / k
+    l = np.sqrt(2.0 * kappa * H / accumulation)
+    return T_s + (G / k) * (np.sqrt(np.pi) * l / 2.0) * (erf(H / l) - erf((H - z) / l))

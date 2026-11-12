@@ -11,7 +11,8 @@ from matplotlib.figure import Figure
 
 from glacier_thermal import (DEFAULT_MATERIALS, SECONDS_PER_DAY, SECONDS_PER_YEAR, Layer,
                              SurfaceForcing, build_grid, explicit_dt_limit, pressure_melting_point,
-                             run_simulation, steady_state)
+                             cell_peclet_number, peclet_number, run_simulation, steady_state,
+                             velocity_profile)
 
 pn.extension("tabulator", sizing_mode="stretch_width")
 
@@ -56,6 +57,11 @@ TOGGLE_CSS = """
 toggle_style = dict(button_type="primary", button_style="outline", stylesheets=[TOGGLE_CSS])
 bottom_bc = pn.widgets.RadioButtonGroup(name="Bottom BC", options=["Geothermal flux", "Fixed temperature"],
                                         **toggle_style)
+accum_input = pn.widgets.FloatInput(name="Accumulation / ice flow (m ice/yr, 0 = off)", value=0.0,
+                                    step=0.05, start=0.0)
+advection = pn.widgets.RadioButtonGroup(name="Advection differencing", options=["central", "upwind"],
+                                        value="central", **toggle_style)
+flow_info = pn.pane.Markdown("", margin=(0, 10))
 G_input = pn.widgets.FloatInput(name="Geothermal flux G (W/m²)", value=0.06, step=0.01, start=0)
 T_bottom = pn.widgets.FloatInput(name="Bottom temperature (°C)", value=-2.0, step=0.5)
 
@@ -91,7 +97,9 @@ def current_layers():
 def update_stability(*_):
     try:
         bottom = "flux" if bottom_bc.value == "Geothermal flux" else "temperature"
-        limit = explicit_dt_limit(build_grid(current_layers(), dz_input.value), bottom) / DAY
+        grid = build_grid(current_layers(), dz_input.value)
+        w = velocity_profile(grid, accum_input.value / YEAR)
+        limit = explicit_dt_limit(grid, bottom, w, advection.value) / DAY
     except Exception as err:  # invalid table entry
         stability.object = f"⚠️ {err}"
         return
@@ -101,6 +109,25 @@ def update_stability(*_):
     elif scheme.value == "CN":
         msg += "  \nCN is unconditionally stable."
     stability.object = msg
+    update_flow_info(grid, w)
+
+
+def update_flow_info(grid, w):
+    """Peclet numbers for the ice-flow term."""
+    a = accum_input.value / YEAR
+    advection.visible = a > 0
+    if a <= 0:
+        flow_info.object = "No ice flow: pure conduction."
+        return
+    pe, pe_cell = peclet_number(grid, a), cell_peclet_number(grid, w)
+    regime = ("conduction dominates" if pe < 1 else "flow and conduction comparable" if pe < 3
+              else "flow dominates: cold ice carried toward the bed")
+    msg = f"Péclet number Pe = aH/κ = **{pe:.2g}** ({regime}). Grid Péclet w·Δz/κ = {pe_cell:.2g}"
+    if advection.value == "central" and pe_cell > 2:
+        msg += "  \n⚠️ Grid Péclet > 2: central differences may wiggle; use upwind or a smaller Δz."
+    else:
+        msg += " (central differences are safe below 2)."
+    flow_info.object = msg
 
 
 def add_layer(_):
@@ -123,7 +150,9 @@ def update_steady_info(*_):
     try:
         layers = current_layers()
         grid = build_grid(layers, dz_input.value)
-        T_ss = steady_state(grid, T_mean.value, "flux", G_input.value)
+        T_ss = steady_state(grid, T_mean.value, "flux", G_input.value,
+                            w=velocity_profile(grid, accum_input.value / YEAR),
+                            advection=advection.value)
     except Exception:
         steady_info.object = ""
         return
@@ -143,10 +172,10 @@ def update_visibility(*_):
 
 add_btn.on_click(add_layer)
 remove_btn.on_click(remove_layers)
-for w in (dz_input, dt_input, scheme, bottom_bc):
+for w in (dz_input, dt_input, scheme, bottom_bc, accum_input, advection):
     w.param.watch(update_stability, "value")
 layer_table.param.watch(update_stability, "value")
-for w in (layer_table, dz_input, bottom_bc, G_input, T_mean):
+for w in (layer_table, dz_input, bottom_bc, G_input, T_mean, accum_input, advection):
     w.param.watch(update_steady_info, "value")
 for w in (bottom_bc, initial):
     w.param.watch(update_visibility, "value")
@@ -302,7 +331,8 @@ def run(_):
                            t_end=years_input.value * YEAR, scheme=scheme.value,
                            initial=initial.value, T_init=T_init_bottom.value, bottom="flux" if flux else "temperature",
                            T_bottom=None if flux else T_bottom.value,
-                           linear_solver="banded", n_save=400, melt_cap=melt_cap.value)
+                           linear_solver="banded", n_save=400, melt_cap=melt_cap.value,
+                           accumulation=accum_input.value / YEAR, advection=advection.value)
     except Exception as err:
         status.object = f"⚠️ {err}"
         run_btn.loading = False
@@ -322,7 +352,9 @@ def run(_):
 
     m = r.meta
     lines = [f"**Done.** N = {m['N']} nodes, Δz = {m['dz']:.3g} m, Δt = {m['dt']/DAY:.3g} days, "
-             f"{m['n_steps']} steps, scheme {m['scheme']}."]
+             f"{m['n_steps']} steps, scheme {m['scheme']}."
+             + (f" Ice flow: a = {accum_input.value:g} m/yr, Pe = {m['peclet']:.2g} ({m['advection']})."
+                if m["accumulation"] > 0 else "")]
     if m["blew_up"]:
         lines.append(f"⚠️ **FTCS became unstable** at t = {r.t[-1]/YEAR:.2f} yr (|T| > 10⁶ °C).")
     if m["blew_up"]:
@@ -355,6 +387,7 @@ sidebar = [
     pn.Row(material_select, add_btn, remove_btn),
     pn.pane.Markdown("### Surface forcing"), pn.Row(T_mean, amplitude), pn.Row(trend, step_size, step_year),
     pn.pane.Markdown("### Bottom boundary"), bottom_bc, pn.Row(G_input, T_bottom), melt_cap, steady_info,
+    pn.pane.Markdown("### Ice flow (advection)"), accum_input, advection, flow_info,
     pn.pane.Markdown("### Numerics"), pn.Row(dz_input, dt_input, years_input), scheme, initial, T_init_bottom, stability,
     run_btn,
 ]
