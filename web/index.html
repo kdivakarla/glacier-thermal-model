@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Glacier Thermal Model</title>
+  <meta name="description" content="1D layered heat conduction in a glacier column: seasonal forcing, geothermal heat flux, pressure melting and ice flow. Python (Pyodide) running in your browser.">
+  <link rel="stylesheet" href="style.css">
+  <!-- Plotly for the plots. Version pinned here and in browser-dependencies.json. -->
+  <script src="https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"></script>
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Glacier Thermal Model</h1>
+    <p class="sub">1D heat flow through snow, firn, ice and bedrock: is the glacier bed frozen or melting?
+      Solved with FTCS / Crank–Nicolson in Python, running in your browser via Pyodide.</p>
+  </div>
+  <div id="py-status" class="pill loading"><span class="dot"></span><span id="py-status-text">Starting Python…</span></div>
+</header>
+
+<div class="layout">
+  <aside class="controls" aria-label="Model inputs">
+
+    <section>
+      <label class="field">Example scenario
+        <select id="preset"></select>
+      </label>
+      <p id="preset-note" class="note"></p>
+    </section>
+
+    <section>
+      <h2>Layers <span class="hint">(surface first)</span></h2>
+      <div class="table-wrap">
+        <table class="layers">
+          <thead><tr>
+            <th>name</th><th>kind</th><th>thickness<br>(m)</th><th>ρ<br>(kg/m³)</th>
+            <th>k<br>(W/m/K)</th><th>c<br>(J/kg/K)</th><th></th>
+          </tr></thead>
+          <tbody id="layer-rows"></tbody>
+        </table>
+      </div>
+      <div class="row">
+        <select id="add-material" aria-label="Material to add"></select>
+        <button id="add-layer" type="button" class="secondary">Add layer</button>
+      </div>
+      <p class="note">A <b>rock</b> layer marks the glacier bed (its top); without one the bed is the bottom of the column.</p>
+    </section>
+
+    <section>
+      <h2>Surface air temperature</h2>
+      <div class="grid2">
+        <label class="field">Mean (°C)<input id="T_mean" type="number" step="0.5"></label>
+        <label class="field">Seasonal amplitude (°C)<input id="amplitude" type="number" step="0.5" min="0"></label>
+        <label class="field">Warming trend (°C/yr)<input id="trend" type="number" step="0.01"></label>
+        <label class="field">Step change (°C)<input id="step" type="number" step="0.5"></label>
+        <label class="field">Step time (yr)<input id="step_year" type="number" step="1" min="0"></label>
+      </div>
+    </section>
+
+    <section>
+      <h2>Bottom boundary</h2>
+      <div class="seg" role="radiogroup" aria-label="Bottom boundary condition">
+        <label><input type="radio" name="bottom" value="flux"><span>Geothermal flux</span></label>
+        <label><input type="radio" name="bottom" value="temperature"><span>Fixed temperature</span></label>
+      </div>
+      <div class="grid2">
+        <label class="field" id="G-field">Geothermal flux G (W/m²)<input id="G" type="number" step="0.01" min="0"></label>
+        <label class="field" id="T_bottom-field">Bottom temperature (°C)<input id="T_bottom" type="number" step="0.5"></label>
+      </div>
+      <label class="check"><input id="melt_cap" type="checkbox"> Melting cap: ice stays ≤ T<sub>pmp</sub>, extra heat melts ice</label>
+      <p id="steady-info" class="info"></p>
+    </section>
+
+    <section>
+      <h2>Ice flow (advection)</h2>
+      <label class="field">Accumulation (m ice/yr, 0 = off)<input id="accumulation" type="number" step="0.05" min="0"></label>
+      <div id="advection-field">
+        <div class="seg" role="radiogroup" aria-label="Advection differencing">
+          <label><input type="radio" name="advection" value="central"><span>Central</span></label>
+          <label><input type="radio" name="advection" value="upwind"><span>Upwind</span></label>
+        </div>
+      </div>
+      <p id="flow-info" class="info"></p>
+    </section>
+
+    <section>
+      <h2>Numerics</h2>
+      <div class="grid3">
+        <label class="field">Δz (m)<input id="dz" type="number" step="0.1" min="0.01"></label>
+        <label class="field">Δt (days)<input id="dt_days" type="number" step="0.5" min="0.001"></label>
+        <label class="field">Run length (yr)<input id="years" type="number" step="5" min="0.01"></label>
+      </div>
+      <div class="seg" role="radiogroup" aria-label="Time-stepping scheme">
+        <label><input type="radio" name="scheme" value="CN"><span>Crank–Nicolson</span></label>
+        <label><input type="radio" name="scheme" value="FTCS"><span>FTCS</span></label>
+      </div>
+      <label class="field">Initial condition
+        <select id="initial">
+          <option value="steady">Steady state for mean air T and G</option>
+          <option value="uniform">Uniform temperature</option>
+          <option value="linear">Linear: surface → chosen bottom temperature</option>
+        </select>
+      </label>
+      <label class="field" id="T_init-field"><span id="T_init-label">Initial bottom temperature (°C)</span><input id="T_init" type="number" step="0.5"></label>
+      <p id="stability" class="info"></p>
+    </section>
+
+    <div class="run-bar">
+      <button id="run" type="button" disabled>Run simulation</button>
+      <button id="stop" type="button" class="secondary" disabled>Stop</button>
+    </div>
+    <p id="run-status" class="note" aria-live="polite"></p>
+  </aside>
+
+  <main>
+    <div id="result-msg" class="card msg" aria-live="polite">
+      Choose a scenario or edit the inputs, then press <b>Run simulation</b>.
+    </div>
+    <div class="plots">
+      <div class="card">
+        <div id="plot-profile" class="plot"></div>
+        <div class="player">
+          <button id="play" type="button" class="secondary" disabled aria-label="Play animation">▶ Play</button>
+          <input id="frame" type="range" min="0" max="0" value="0" disabled aria-label="Profile time">
+          <span id="frame-label" class="frame-label">–</span>
+          <select id="speed" aria-label="Animation speed">
+            <option value="160">slow</option>
+            <option value="60" selected>normal</option>
+            <option value="20">fast</option>
+          </select>
+        </div>
+      </div>
+      <div class="card"><div id="plot-heatmap" class="plot"></div></div>
+      <div class="card"><div id="plot-trumpet" class="plot"></div></div>
+      <div class="card"><div id="plot-bed" class="plot"></div></div>
+    </div>
+  </main>
+</div>
+
+<footer>
+  <p>Simulation code: the <code>glacier_thermal</code> Python package (θ-method FTCS / Crank–Nicolson,
+    Thomas / banded tridiagonal solver), loaded unchanged into
+    <a href="https://pyodide.org">Pyodide</a> in a Web Worker. No server is involved.
+    <span id="versions"></span></p>
+  <p id="repo-links"></p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

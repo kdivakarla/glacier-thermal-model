@@ -158,11 +158,13 @@ glacier-thermal-model/
 │   ├── forcing.py              # T_air(t): sinusoid + trend + step; optional CSV
 │   ├── solver.py               # θ-method stepper, BCs, steady-state solver, stability check
 │   └── analytical.py           # analytical solutions used in verification
-├── app.py                      # Panel UI only — imports glacier_thermal
+├── web/                        # browser UI (HTML/CSS/JS), worker.js (Pyodide), bridge.py
+├── scripts/build_site.sh       # assembles the GitHub Pages site in _site/
+├── .github/workflows/deploy.yml # test + build + deploy to GitHub Pages
 ├── verification.ipynb          # executed, outputs saved
 ├── tests/test_solver.py        # quick pytest checks (energy, steady state, convergence)
 ├── examples/run_example.py     # headless working example + expected results
-├── requirements.txt            # numpy, scipy, matplotlib/bokeh/holoviews, panel, pytest, jupyter
+├── requirements.txt            # numpy, scipy, matplotlib, pytest, jupyter (standalone use)
 ├── README.md                   # problem, PDE, numerics, install, launch command, usage
 └── AI_USE.md                   # which AI tools were used and how; references & external code
 ```
@@ -177,7 +179,7 @@ for display.
 
 ---
 
-## 8. User interface (Panel)
+## 8. User interface (static web page, Pyodide in a Web Worker, GitHub Pages)
 
 Interface polish carries little weight in grading — keep it clean and functional.
 
@@ -195,7 +197,8 @@ Interface polish carries little weight in grading — keep it clean and function
   - Depth–time heat map (z vs t, colored by T).
   - "Trumpet curve": envelope of min/max T vs depth over the last year.
   - Bed temperature vs time, and time when bed reaches T_pmp (if it does).
-- Launch command: `panel serve app.py --show`.
+- Local test: `bash scripts/build_site.sh && python3 -m http.server 8000 --directory _site`.
+- The Panel app was removed on 2026-11-27 (the assignment now requires GitHub Pages, no server).
 
 ---
 
@@ -203,7 +206,7 @@ Interface polish carries little weight in grading — keep it clean and function
 
 1. **Plan before coding.** Propose the implementation plan and confirm the numerical scheme
    with the user (§4) before writing the solver.
-2. **Simulation and UI stay separate.** Nothing in `glacier_thermal/` imports Panel/Bokeh widgets.
+2. **Simulation and UI stay separate.** Nothing in `glacier_thermal/` imports UI code; it must stay Pyodide-compatible (numpy + scipy only).
 3. **Explain as you go.** The student must explain every line of the solver without AI in the
    final presentation. Comment the solver with the discrete equations it implements
    (e.g., `# (ρc)_i (T_i^{n+1} − T_i^n)/Δt = θ·L(T^{n+1}) + (1−θ)·L(T^n)`), and keep
@@ -213,7 +216,7 @@ Interface polish carries little weight in grading — keep it clean and function
    Do not build the UI before the solver passes verification.
 5. **Units everywhere:** SI internally; every plot label and widget shows units.
 6. **Reproducibility:** pin versions in `requirements.txt`; test that a fresh clone +
-   `pip install -r requirements.txt` + `panel serve app.py` works; re-execute and save
+   `pip install -r requirements.txt` + `pytest` + the site build works; re-execute and save
    `verification.ipynb` after any solver change.
 7. Keep `AI_USE.md` updated with what the AI did (generation, debugging, docs) and cite
    references (e.g., Cuffey & Paterson, *The Physics of Glaciers*, 4th ed.; Carslaw & Jaeger,

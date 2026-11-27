@@ -1,0 +1,15 @@
+{
+  "_comment": "Browser dependencies for the GitHub Pages app. worker.js reads this file, so it is the single source of truth. numpy and scipy versions are fixed by the Pyodide release.",
+  "pyodide": {
+    "version": "0.28.3",
+    "indexURL": "https://cdn.jsdelivr.net/pyodide/v0.28.3/full/",
+    "packages": ["numpy", "scipy"],
+    "package_versions": {"python": "3.13", "numpy": "2.2.5", "scipy": "1.14.1"}
+  },
+  "javascript": {
+    "plotly.js-dist-min": {
+      "version": "2.35.2",
+      "url": "https://cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2/plotly.min.js"
+    }
+  }
+}

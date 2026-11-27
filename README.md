@@ -1,6 +1,6 @@
 # Glacier Thermal Model
 
-GPGN 436/536 final project. An interactive Python app that simulates **transient heat conduction
+GPGN 436/536 final project. An interactive browser app (Python running client-side via Pyodide) that simulates **transient heat conduction
 through a layered glacier column** (snow, firn, ice, debris, bedrock) driven by surface air temperature
 and geothermal heat flux, with optional downward ice flow. It answers five questions:
 
@@ -93,42 +93,86 @@ compares it with five analytical solutions. Each test includes plots, L∞/L2 er
 | Ice flow, steady advection–diffusion (Pe ≈ 1–29) | Robin (1955) erf profile | central O(Δz²), upwind O(Δz); CN transient relaxes to it |
 | Melting cap, warm-based column | basal melt rate $[G - k(T_\text{pmp}-T_s)/H]/(\rho_w L)$ | exact to ~10⁻¹¹ for CN (Δt 1–36 days) and FTCS |
 
-## Installation
+## Live app (GitHub Pages)
+
+**Website:** `https://<github-username>.github.io/glacier-thermal-model/` *(link added after the first deploy)*
+
+The app runs entirely in your browser: the unchanged `glacier_thermal` Python package is loaded into
+[Pyodide](https://pyodide.org) (Python compiled to WebAssembly) inside a **Web Worker**, so the page stays
+responsive while a simulation runs. There is no backend server and nothing to install. The first visit
+downloads Python, NumPy and SciPy (about 10 s); later visits use the browser cache.
+
+### How the browser app is built
+
+```
+web/index.html, style.css, app.js   interface: inputs, scenarios, Plotly charts (UI code only)
+web/worker.js                       Web Worker: loads Pyodide + numpy/scipy, then glacier_thermal/
+web/bridge.py                       Python glue: JSON parameters -> run_simulation -> JSON results
+web/browser-dependencies.json       pinned Pyodide version and packages (read by worker.js)
+glacier_thermal/                    simulation package, copied into the site unchanged
+scripts/build_site.sh               assembles the static site in _site/
+.github/workflows/deploy.yml        on every push to main: run tests + example, build, deploy to Pages
+```
+
+### Browser dependencies
+
+| Component | Version | Source |
+|---|---|---|
+| Pyodide (Python 3.13 in WebAssembly) | 0.28.3 | `cdn.jsdelivr.net/pyodide/v0.28.3/full/` |
+| NumPy (Pyodide package) | 2.2.5 | bundled with Pyodide 0.28.3 |
+| SciPy (Pyodide package) | 1.14.1 | bundled with Pyodide 0.28.3 |
+| Plotly.js (charts) | 2.35.2 | `cdn.jsdelivr.net/npm/plotly.js-dist-min@2.35.2` |
+
+The versions are pinned in `web/browser-dependencies.json` (Pyodide) and `web/index.html` (Plotly).
+
+### Deploying it yourself
+
+1. Push the repository to GitHub (public repository).
+2. In the repository: **Settings → Pages → Source: GitHub Actions**.
+3. Every push to `main` runs `.github/workflows/deploy.yml`: it installs `requirements.txt`, runs the
+   tests and the working example, builds the site with `scripts/build_site.sh`, and publishes it.
+
+### Run the browser app locally
+
+```bash
+bash scripts/build_site.sh
+python3 -m http.server 8000 --directory _site     # then open http://localhost:8000
+```
+
+(A local web server is needed because browsers do not allow Web Workers from `file://` pages.)
+
+## Installation (standalone simulation, tests and notebook)
 
 Requires Python 3.10 or newer (tested with 3.12).
 
 ```bash
-git clone <this-repo-url>
+git clone https://github.com/<github-username>/glacier-thermal-model.git
 cd glacier-thermal-model
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+jupyter notebook verification.ipynb   # optional: re-run the verification
 ```
 
-## Launch the app
+## Basic usage (web app)
 
-```bash
-panel serve app.py --show
-```
-
-## Basic usage
-
-1. **Layers:** edit the table (surface first): thickness, ρ, k, c and kind. Add rows from the default
-   material list, or tick rows and remove them. A `rock` layer marks the glacier bed (its top surface);
+1. **Example scenario:** pick one of the preset scenarios (each answers a science question) or edit the inputs.
+2. **Layers:** edit the table (surface first): name, kind, thickness, ρ, k and c. Add rows from the default
+   material list or remove them with ✕. A `rock` layer marks the glacier bed (its top surface);
    without one, the bed is the bottom of the domain.
-2. **Surface forcing:** mean air temperature, seasonal amplitude, warming trend, and an optional step change.
-3. **Bottom boundary:** geothermal flux G (typically 0.04–0.10 W m⁻²) or a fixed temperature. With a flux
+3. **Surface air temperature:** mean, seasonal amplitude, warming trend, and an optional step change.
+4. **Bottom boundary:** geothermal flux G (typically 0.04–0.10 W m⁻²) or a fixed temperature. With a flux
    bottom, the app shows the steady-state bed temperature for the current settings and whether it is above
    the pressure-melting point. The **melting cap** checkbox (on by default) keeps ice at or below
-   $T_\text{pmp}$ and computes melt; turn it off to see the uncapped heat equation. Choose the "Linear: surface → chosen bottom temperature" initial condition to
-   start with a cold bed and watch G warm it.
-4. **Ice flow:** accumulation rate in m of ice per year (0 = off) and central/upwind differencing. The app shows
+   $T_\text{pmp}$ and computes melt; turn it off to see the uncapped heat equation.
+5. **Ice flow:** accumulation rate in m of ice per year (0 = off) and central/upwind differencing. The app shows
    the Péclet number and warns if the grid Péclet number exceeds 2 with central differences.
-5. **Numerics:** Δz, Δt, run length, and scheme (CN or FTCS). The FTCS stability limit updates live.
-6. Press **Run simulation**. The outputs are:
-   * the temperature profile at any saved time (slider), with layers shaded and $T_\text{pmp}$ overlaid.
-     The temperature axis is fixed for the whole run. Press ▶ under "Animate profile" to play the profile
-     through time (⏸ pauses; − and + change the speed);
+6. **Numerics:** Δz, Δt, run length, scheme (Crank–Nicolson or FTCS) and the initial condition (steady state,
+   uniform, or linear from the surface to a chosen bottom temperature, which lets you start with a cold bed).
+   The FTCS stability limit updates live.
+7. Press **Run simulation** (a 30-year run takes about 1 s; **Stop** cancels a long run). The outputs are:
+   * the temperature profile at any saved time (slider, or **▶ Play** to animate), with layers shaded and
+     $T_\text{pmp}$ overlaid; the temperature axis is fixed for the whole run;
    * a depth–time temperature map;
    * the "trumpet curve": min/max temperature over the final year;
    * bed temperature against time, with the time it first reaches $T_\text{pmp}$ (if it does), and
@@ -180,7 +224,9 @@ glacier_thermal/      simulation package (no UI imports)
   forcing.py          surface air-temperature forcing (sinusoid + trend + step; CSV time series)
   solver.py           operator assembly, FTCS / Crank–Nicolson stepping, Thomas solver, steady state
   analytical.py       analytical solutions used for verification
-app.py                Panel user interface
+web/                  browser interface + Web Worker + Python bridge (see "How the browser app is built")
+scripts/build_site.sh assembles the GitHub Pages site
+.github/workflows/    GitHub Actions: test, build and deploy to Pages
 verification.ipynb    executed verification notebook
 examples/             headless working example
 tests/                pytest checks

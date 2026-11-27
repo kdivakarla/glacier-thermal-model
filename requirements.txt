@@ -1,10 +1,8 @@
-# Tested with Python 3.12
+# Standalone simulation, tests and verification notebook (tested with Python 3.12).
+# The browser app's dependencies (Pyodide and its packages) are in web/browser-dependencies.json.
 numpy==2.5.4
 scipy==1.18.1
 matplotlib==3.11.2
-panel==1.10.0
-bokeh==3.10.1
-pandas==3.1.1
 pytest==9.2.0
 notebook==7.6.4
 nbconvert==7.17.2
