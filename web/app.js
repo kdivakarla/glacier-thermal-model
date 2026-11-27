@@ -4,7 +4,7 @@
 "use strict";
 
 // Optional links shown in the footer (filled in once the GitHub repository exists).
-const REPO_URL = "";
+const REPO_URL = "https://github.com/kdivakarla/glacier-thermal-model";
 
 const BLUE = "#2a78d6", ORANGE = "#eb6834", GRAY = "#52514e";
 const LAYER_SHADES = { snow: "#e8eef7", firn: "#d5e2f2", ice: "#bcd3ee", debris: "#d9cbb8", rock: "#c9c4bd" };

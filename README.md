@@ -95,7 +95,8 @@ compares it with five analytical solutions. Each test includes plots, L∞/L2 er
 
 ## Live app (GitHub Pages)
 
-**Website:** `https://<github-username>.github.io/glacier-thermal-model/` *(link added after the first deploy)*
+**Website:** https://kdivakarla.github.io/glacier-thermal-model/  
+**Repository:** https://github.com/kdivakarla/glacier-thermal-model
 
 The app runs entirely in your browser: the unchanged `glacier_thermal` Python package is loaded into
 [Pyodide](https://pyodide.org) (Python compiled to WebAssembly) inside a **Web Worker**, so the page stays
@@ -146,7 +147,7 @@ python3 -m http.server 8000 --directory _site     # then open http://localhost:8
 Requires Python 3.10 or newer (tested with 3.12).
 
 ```bash
-git clone https://github.com/<github-username>/glacier-thermal-model.git
+git clone https://github.com/kdivakarla/glacier-thermal-model.git
 cd glacier-thermal-model
 python -m venv .venv
 source .venv/bin/activate          # Windows: .venv\Scripts\activate
