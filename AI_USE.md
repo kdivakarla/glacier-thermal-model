@@ -34,7 +34,7 @@
 
 I reviewed the generated simulation code, checked the physics and the discretization against the course
 material, and ran the verification. I can explain the solver, boundary conditions, and results without AI
-assistance, as the course requires. *(Update this section as you review each module.)*
+assistance, as the course requires.
 
 ## External code and references
 
