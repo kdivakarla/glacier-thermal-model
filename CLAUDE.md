@@ -3,13 +3,29 @@
 This file is the project brief for Claude Code. Read it fully before writing any code, and
 re-read the **Rules** section before every major change.
 
-**Deadline:** Sunday, Nov 29, 2026, 11:59 p.m. MT (GitHub repo link submitted on Canvas).
+**Deadline:** Sunday, Nov 29, 2026, 11:59 p.m. MT (repo link **and** GitHub Pages link submitted on Canvas).
+**Final presentation:** Thu Dec 3, 2026, 1:12–1:22 p.m. (4 min demo, 4 min code + notebook, 2 min questions,
+answered without AI).
+
+## Current status (2026-11-29)
+
+- **Submitted state is live:** repo https://github.com/kdivakarla/glacier-thermal-model (public),
+  site https://kdivakarla.github.io/glacier-thermal-model/ (deployed by `.github/workflows/deploy.yml`;
+  last deploy passed on commit fb1dc9c).
+- Done: solver (FTCS + CN, Thomas), layers, melting cap, ice flow; 19 pytest tests; `verification.ipynb`
+  executed with 5 analytical tests; browser app (Pyodide 0.28.3 in a Web Worker, Plotly); README;
+  AI_USE.md (responsibility paragraph written by the student).
+- Pushing needs the student's GitHub login: commit locally, then ask them to run `git push`.
+- Any solver change after submission: re-run `pytest`, re-execute the notebook, rebuild/redeploy, and keep
+  the README numbers in sync.
+- Presentation aids (Claude Docs): 4-minute script https://claude.ai/artifact/Sof3RsGdeVCAdqhr3NE2ks,
+  full walkthrough + likely questions https://claude.ai/artifact/5fMiZCuYa4TSfwcYy8U9g4.
 
 ---
 
 ## 1. Project in one paragraph
 
-An interactive Python web app that simulates **transient heat conduction through a
+An interactive browser app (Python via Pyodide, hosted on GitHub Pages) that simulates **transient heat conduction through a
 glacier ice column** (1D, vertical) in response to **surface air-temperature forcing**
 (seasonal cycle + optional long-term warming trend) and **geothermal heat flux** at the bed.
 The user defines a **stack of layers** (e.g., snow, firn, ice, debris, bedrock), each with its
@@ -183,7 +199,7 @@ for display.
 
 Interface polish carries little weight in grading — keep it clean and functional.
 
-- **Layer editor:** an editable table (e.g., `pn.widgets.Tabulator`) — add/remove rows, set
+- **Layer editor:** an editable HTML table — add/remove rows, set
   name, thickness (m), ρ, k, c; a dropdown to fill rows from the default material table.
   (Freehand drawing of layers is a stretch goal; the table is the MVP.)
 - **Forcing controls:** mean air temp (°C), seasonal amplitude (°C), warming trend (°C/yr),
@@ -239,4 +255,8 @@ Interface polish carries little weight in grading — keep it clean and function
 - **Grid:** layer interfaces may fall anywhere; face k = series-resistance (harmonic) average over
   [z_i, z_{i+1}], node ρc = control-volume average. Bottom flux BC = half-cell energy balance.
 - **Run length:** the solver shortens dt slightly so a whole number of steps ends exactly at t_end.
-- Still open: distinctness from classmates (instructor review at the Nov 12 discussion).
+- **Distinctness:** two classmates also use 1D diffusion (permafrost; Iceland subglacial melt / GLOFs). This
+  project's distinct focus is the cold vs. temperate bed of layered glaciers and ice-flow advection.
+- **Browser app (2026-11-27):** the Panel app was replaced by a static site (`web/`) because the assignment
+  now requires GitHub Pages + Pyodide in a Web Worker + GitHub Actions, with no server. The browser uses
+  `banded_solve` (same matrix as `thomas_solve`, tested to 1e-13) for speed.
